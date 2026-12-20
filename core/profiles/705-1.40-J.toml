@@ -1,0 +1,637 @@
+# Firmware profile: what the harness core knows about one firmware version.
+# Everything here comes from this project's own analysis; it holds
+# addresses and facts only, no bytes of Icom's firmware.
+# Nothing that changes the transmit frequency range (band edges etc.) is ever
+# listed (CLAUDE.md, the user's decision of 2026-11-27). Transmitting with a
+# modulation such as FT8 is allowed; no transmit hooks are known yet.
+
+[firmware]
+id = "705-1.40-J"
+name = "IC-705 main CPU 1.40 (Japan)"
+# SHA-256 of the decompressed main program (DAT main + 0x10000, LZSS)
+program_sha256 = "d25971deae61ab0db52ed80338516119367887728da6e67a29d05710aceac4a9"
+program_base = 0x20005000
+
+[memory]
+# free RAM gap after the program: the stage-2 loader unpacks the appended
+# mod image here (not in the scatter-load table, never written)
+code_start = 0x20369AC0
+code_end = 0x20380000
+# RAM no firmware code was seen to use (with 256-byte margins):
+# the SDK's ic_alloc() hands it out. heap_a is cacheable; heap_b is not
+# cacheable (slower), and must not hold code.
+heap_a = [0x20830F00, 0x2084A200]
+heap_b = [0x209F3400, 0x209FFF00]
+
+# The firmware's own C heap: 0x20750A44-0x20830A40,
+# first fit, free list {size, next} from the word at free_list; malloc takes
+# the firmware's lock (an RTOS mutex). In the emulator at least 360,968 bytes
+# stayed free in every use tried. ic_fw_alloc() borrows from it: never more
+# than `cap` in all, and only while `reserve` bytes stay free after the request.
+# Module files: format 4, one file for every radio model (the owner,
+# 2026-12-18: "おすすめで", the IC-705's resident part reads format 4 only); --icm 3 builds the old
+# format with a resident part that reads it.
+[sdk]
+icm = 4
+
+[fw_heap]
+malloc = 0x20127A28
+lock = 0x201279F8
+unlock = 0x20127A08
+free_list = 0x20381F2C
+ready = 0x20381F30
+cap = 131072
+reserve = 200000
+
+# The GR3 layer in colour (CLUT8, 480 bytes a line) from the firmware heap,
+# kept by the SDK (QUESTIONS "SDK の色の拡張の設計");
+# without it, or when the heap cannot give it, the layer stays 2-colour.
+[overlay]
+color = true
+
+# The firmware's text: text_draw / text_width (ARM),
+# the EGL / OpenVG calls (Thumb: odd addresses), the display task's VG
+# context struct and layer table (layer 18's surface is lent to the SDK while
+# it draws), the EGL display handle, and the UI task's request for a frame
+# (flag = 2, then the semaphore release).
+[text]
+draw = 0x20146970
+width = 0x201467EC
+choose_config = 0x20262A0D
+image = 0x20262F05
+surface = 0x20262AAB
+get_surface = 0x20262CD7
+get_context = 0x20262CB9
+make_current = 0x20262C93
+query_surface = 0x20262AF1    # eglQuerySurface (EGL function 12): is the work surface still there
+bind = 0x201951AC
+clear = 0x20195214
+finish = 0x20263191
+getfv = 0x202632A1
+setfv = 0x202631F3
+geti = 0x20263261
+seti = 0x202631D3
+context = 0x204CDF94
+layers = 0x2032B968
+display = 0x20380D5C
+wake_flag = 0x20380C8C
+wake = 0x2013CD80
+
+# A site is an existing `BL` whose target is redirected to a generated
+# wrapper. kind "before": handlers run before the original function;
+# kind "after_result": the original runs first, handlers get its r0.
+[sites.keyscan]
+at = 0x2007F164
+original = 0x2007F010
+context = "task"            # never called from an interrupt handler
+
+[hooks."ui.tick"]
+site = "keyscan"
+kind = "before"
+signature = "void (void)"
+description = "Called periodically from the key-scan task (roughly every few ms). Keep it short."
+permissions = []
+
+[hooks."key.event"]
+site = "keyscan"
+kind = "after_result"
+signature = "void (uint32_t key_code)"
+description = "A key was pressed (code from ic705.h IC_KEY_*). Observe only: the firmware still handles the key."
+permissions = ["ui.input"]
+only_nonzero = true
+
+# Receive audio: the timer interrupt's 0x200FFC70
+# takes 36 frames (48 kHz) of SSIF0 receive, keeps the upper 16 bits of
+# word 0 (receive audio) at 0x20401B6C and passes them to the queue push
+# 0x200FF7D4 with this BL (r0 = the 36 samples).
+[sites.audio_rx]
+at = 0x200FFD34
+original = 0x200FF7D4
+context = "irq"             # timer interrupt, every 0.75 ms of audio
+
+[hooks."audio.rx"]
+site = "audio_rx"
+kind = "before_r0"
+signature = "void (const int16_t *samples)"
+description = "36 receive-audio samples (48 kHz, signed 16-bit, IC_AUDIO_RX_BLOCK) from an interrupt handler. Copy them and return: no waiting, no long work."
+permissions = ["audio.read"]
+
+# RTOS (CMSIS-RTOS v1 style RTX): Thumb entry points.
+# A thread definition is {function, priority, instances, stack bytes}; the
+# firmware's own threads use priorities 0x2B..0xF8 (0xEF for what looks like
+# the RTX timer thread, so a larger value is taken to be more urgent [G]).
+[rtos]
+thread_create = 0x202D48C0      # (const def *, void *arg) -> id or 0 (0x201157A4)
+delay = 0x202D44D0              # (ms) -> status; 0x82 = called from an interrupt
+worker_priority = 0x20          # below every firmware thread (lowest is 0x2B)
+
+# The radio's clock: local time (UTC + the time-zone
+# setting, whole hours here), set from GPS. Binary bytes: second, minute, hour,
+# (unknown), day, month, year - 2000. The second advances once a second.
+[clock]
+base = 0x203800FC
+
+# The radio's own GPS position, as the firmware keeps it: text, not numbers
+# (2026-11-30). `pos`: latitude ddmm + 4 decimals of
+# minutes, N/S, longitude dddmm + 4 decimals, E/W (19 characters, e.g.
+# "35408660N139460330E"); `mode`: the receiver's fix mode as a character
+# ('1' none, '2' 2D, '3' 3D); `when`: date ddmmyy and time hhmmss (UTC) of
+# the last fix. The text stays as it was when the fix is lost.
+[gps]
+pos = 0x205DC90C
+mode = 0x205DC8EB
+when = 0x205DC8EC
+
+# The GPS receiver's sentences as they are read (2026-12-16): the sentence assembly 0x201237E0 (a firmware thread) passes
+# the bytes of each sentence whose type it knows, from the 200-byte input ring,
+# to 0x20210F98(bytes, n), which copies them to another ring. These two BLs
+# are its only callers: 0x20123834 for the part before the input ring wraps
+# (n = 200 - start, 1..200), 0x20123874 for the rest (n 1..200; n = 0 is not
+# called). Every byte once, in order; one call never goes past '\n'.
+[sites.gps_nmea_wrap]
+at = 0x20123834
+original = 0x20210F98
+context = "task"
+
+[sites.gps_nmea]
+at = 0x20123874
+original = 0x20210F98
+context = "task"
+
+[hooks."gps.nmea"]
+site = ["gps_nmea_wrap", "gps_nmea"]
+kind = "before_r0_r1"
+signature = "void (const char *bytes, uint32_t n)"
+description = "Bytes of the GPS receiver's NMEA sentences (only the sentence types the radio knows; check the checksum), in order, each byte once, from a firmware thread. A sentence comes in several calls; join them up to the '\\n'. Copy and return."
+permissions = ["gps.read"]
+
+# D-STAR slow data received (the mahjong session's analysis in its branch):
+# the DV DSP's reply 0x08 (a 6-byte block: mini header, data) goes through
+# the ring 0x205D9FC0 to the DV task's dispatch 0x20204638; for a data block 0x31..0x35 (1..5
+# bytes) 0x2020475C is the only call of 0x20218E08 (copy into the GPS ring; r0 = the bytes,
+# r1 = their count 1..5, r2 = the ring number), from the DV task (a thread, not an interrupt)
+# [V emulator]. The original call goes on as it is. Receiving only: nothing here transmits.
+[sites.dv_slowdata]
+at = 0x2020475C
+original = 0x20218E08
+context = "task"
+
+[hooks."dv.slowdata"]
+site = "dv_slowdata"
+kind = "before_r0_r1"
+signature = "void (const uint8_t *bytes, uint32_t n)"
+description = "D-STAR slow data received: the bytes of one data block (n = 1..5, mini header 0x31..0x35), in order, from the DV task (a thread). The firmware's own handling (GPS, USB(B) output) goes on. Copy and return."
+permissions = ["dv.read"]
+
+# D-STAR slow data sent (ic_tx_request IC_TX_DV; the mahjong session's analysis):
+# the firmware's own DV data path, as for data from
+# USB(B). put(buf, n) appends to the TX data queue (descriptor `queue`: data pointer, write +4,
+# read +6 (16-bit), size +8; 500 bytes) and does not check room: free() first. clear() empties the
+# queue (the firmware then ends the transmission itself). The queue's owner byte (`owner`; 0 none,
+# 1 USB(B), 2 or more other users such as GPS) is taken with owner_take(1) as the firmware does for
+# USB(B). The firmware starts sending by itself when "DV data TX" (`auto`) is 1 = Auto and the queue
+# holds data. USB(B)'s own ring (`usbb_ring` write +4, read `usbb_read`) must be empty. `fast`:
+# "DV fast data" (refused when ON). `my`: the MY call sign the header is made from (8 characters
+# and 4): at every transmission the firmware copies it into the header copy 0x205D9DE2 (0x201FC3C0);
+# it is set from the MY call sign in use (0x203E2499) at 0x201FBA40. The header copy itself is
+# refilled at each transmission (blank again afterwards in the emulator, where MY is empty: found by
+# the mahjong session, 2026-12-18). All ARM.
+# Nothing here is written but the queue (through put), the owner byte (through owner_take) and
+# nothing of the transmit settings.
+[dv]
+put = 0x20206230
+free = 0x20206068
+clear = 0x20204BC0
+queue = 0x205DA260
+owner = 0x20381359
+owner_take = 0x2020595C
+usbb_ring = 0x205DB964
+usbb_read = 0x20381373
+auto = 0x203EB13C
+fast = 0x203EB145
+my = 0x205D9D84
+mode_dv = 9
+
+# The operating frequency in Hz, 32-bit. Read only.
+[radio]
+freq = 0x20380714
+# the operating mode, the firmware's internal number:
+# USB 1, CW 2, RTTY 4, AM 6, FM 7, DV 9 [V]; LSB 0, CW-R 3, RTTY-R 5, WFM 8 [G]
+mode = 0x203E1E10
+# the MY call sign in use, 8 characters and a 4-character note (12 bytes): the firmware's
+# MY-choice routine 0x201FB9F4 writes it (MY<n> from the list, or the 12 bytes given) and
+# then copies it to 0x205D9D84, where the DV header takes it from [V
+# disassembly; read by ic_my_call]
+my_call = 0x203E2499
+# the CW pitch in Hz (16-bit, little-endian, not aligned): the settings block's
+# copy. Found by RAM comparison in the emulator: MULTI > CW PITCH 600 -> 620 ->
+# 650 Hz changed it (and three other copies) with it; unchanged through a mode
+# change USB and back [V]
+cw_pitch = 0x203EB127
+# the transmit state machine, 8-bit: 0 = receiving, 3 = transmitting; a CW
+# send went 1 -> 2 -> 3 and back 6 -> 7 -> 0 [V]. Read only.
+tx_state = 0x203809A0
+# The firmware's own "may transmit now" judgement (W1): ARM, no
+# arguments here (its entry with argument 1, as 13 of its 14 callers use), 1 = may not
+# (out of the transmit range, ...), 0 = may. Read only: a walk of it and its 40 callees
+# found stores only through pointer arguments [G]. The SDK asks it before keying
+# (sdk/src/tx.c); the firmware's own checks on its transmit paths stay as they are.
+tx_check = 0x2002ED98
+
+# The radio's own CW keyer: ic_cw_send appends text to the
+# keyer's character queue and starts it, as the firmware's CI-V "send CW text"
+# handler (0x2001FB0C) does; the keyer then keys with its own speed, break-in
+# and checks. The keyer memories M1-M8 are never written (the firmware writes
+# them back to the EEPROM), nor the break-in setting; nothing here touches a
+# frequency.
+#   state: the keyer's block K (+3 memory-send flags, +4/+5/+6 the queue's read
+#     index, write index and free count, +7 the queue's flags, +0x16 the dot)
+#   ring: the queue (0x41 bytes, 64 characters)
+#   start: the queue's start (stops a memory send, marks the queue sending)
+#   stop_fifo / stop_memory: empty the queue / stop a memory send (ARM, no arguments)
+#   wpm: returns 2400 / dot (the KEY SPEED in WPM)
+#   breakin: 0 off, 1 semi (BKIN), 2 full (F-BKIN)
+#   vfo_select (bit 1), vfo_table (7 bytes per VFO), mode_kind(mode) == 1 for
+#     CW and CW-R: the handler's mode check
+[cw_keyer]
+state = 0x20380234
+ring = 0x20399F88
+start = 0x200603E8
+stop_fifo = 0x2005F5D8
+stop_memory = 0x2005FB30
+wpm = 0x20060448
+breakin = 0x203E84C6
+vfo_select = 0x203E84C0
+vfo_table = 0x203E2120
+mode_kind = 0x2002E628
+
+# The mode list (tap the mode at the top left): a 16-bit value that is
+# 0xFFFE while the list is open and 0 on the main screen, MENU, QUICK and
+# FUNCTION (RAM compared in the emulator) [G].
+[ui]
+mode_list = 0x203807EA
+mode_list_open = 0xFFFE
+# The firmware's "an operation happened" (2026-12-17): ARM, no
+# arguments, called by its own key handler (0x2007D7B8) and dial handler (0x200433E4) on every
+# key and dial step. It sets the time since the last operation (`idle`, 16-bit, 100 ms steps; the
+# screen saver starts when it reaches the setting: 600 for 1 min, table 0x20300306) back to 0,
+# and wakes the screen if the saver is on. The SDK calls it while a module holds the input and
+# takes a key, a touch or a dial step that the firmware never sees [V emulator].
+activity = 0x20090630
+idle = 0x20402074
+
+# Preset memories (MENU > PRESET): `select` is the list
+# position the preset screen loads, `load` the function its "YES" runs (no
+# arguments; saves the current settings, applies the preset, marks it in use),
+# `active` the preset in use (0-based, 0xFF = none). A preset holds mode,
+# filter and USB audio settings, never a frequency.
+[tune]
+# Tuning as a CI-V command does it: the handlers of the
+# commands 05 (set the operating frequency, 5 BCD bytes) and 06 (set the mode,
+# and the filter), ARM code, found in the command table 0x202DAA70 (16 bytes
+# an entry: 00, 01, 02, 03, 04, 05 at 0x202DAAC0, 06 at 0x202DAAD0). Each
+# takes the data's length in r0 and reads the data at `data` (the CI-V
+# frame's buffer 0x203892D8 + 2); 0 = done, 2 = refused (the frequency out of
+# the receiver's range, ...). The firmware's own checks (the transmit range
+# among them) are not touched.
+data = 0x203892DA
+set_freq = 0x2001D810
+set_mode = 0x2001DCC4
+
+[preset]
+select = 0x203804D8
+load = 0x200CA5B8
+active = 0x203E158E
+# MENU > PRESET > release > YES (no arguments): 0x200C9D94 brings back the
+# settings saved at the load (EEPROM 0xA74A, 41 + 22 + 3 bytes), then the
+# screen is updated
+unload = 0x200CA63C
+
+# Transmit audio (voice TX): while the radio plays a
+# voice-TX memory, 0x20110168 takes 6 samples (8 kHz, 16-bit) at a time from
+# the playback ring into 0x20403674 and pushes them into queue TXB with this
+# BL; the timer interrupt sends TXB on SSIF0 transmit word 1 (the DSP's
+# modulation input). A handler may replace the samples. Modulation only:
+# nothing here can change where (on which frequency) the radio transmits.
+[sites.audio_tx]
+at = 0x201102A0
+original = 0x200FF6C0
+context = "task"
+
+[hooks."audio.tx"]
+site = "audio_tx"
+kind = "before_r0"
+signature = "void (int16_t *samples)"
+description = "While a voice-TX memory plays: the next IC_AUDIO_TX_BLOCK transmit samples (8 kHz, signed 16-bit), which the handler may replace."
+permissions = ["tx"]
+# only while the SDK's own transmit request is on the air (sdk/src/tx.c):
+# not for a voice memory the user sends from the radio's buttons
+only_when = "ic__tx_audio_on"
+
+# Voice TX memories T1-T8: the firmware's own
+# entry points, ARM leaf functions callable from a thread.
+#   send(ch 0..7): one-shot playback of C:\IC-705\VoiceTx\voicetx<ch+1>.wav,
+#   as a touch on T<ch+1> (0x20088FBC); the firmware's voice-TX state machine
+#   (0x200C19F8) then opens the file and keys the transmitter itself.
+#   stop(): stops a playback in progress. state: 0 = idle, 1..5 = starting/playing.
+[voice_tx]
+send = 0x200C1804
+stop = 0x200C182C
+state = 0x2038066E
+# per memory: 0 = recorded, 1 = empty, 3 = not checked yet; the firmware
+# checks the files when a card goes in (file thread request 3, 0x201135D4 ->
+# 0x200C191C). rescan posts that request (as 0x200BD67C does, only while
+# busy() <= 0), e.g. after a module wrote a voicetx file.
+table = 0x203E0F4E
+rescan = 0x20112C58
+rescan_busy = 0x20112CA0
+
+# Files on the SD card: the firmware's file requests
+# go to its file-system thread (0x201F22B8 queues a 0x34-byte request and
+# returns its number); each request function below takes the arguments shown
+# and returns that number, and wait(number, 0x46, 0) waits for the result
+# (0 = done, negative = error). Seen in use (QSO recorder, voice TX player):
+# create(path, 0, work) then open(path, 0x8400, &handle, work) to write a new
+# file; open(path, 0, &handle, work) to read; write(handle, buf, len, &done),
+# read(handle, buf, len, &done), seek(handle, offset, 0, &pos), close(handle, 0).
+# `work` is a caller-owned area (0x20491DB4 / 0x20491DD8 in the firmware's
+# own calls), taken to be the file object [G]; the SDK gives 1 KiB per file.
+[net]
+# The WLAN part's host driver (TI SimpleLink form) and the firmware's own WLAN
+# layer, for the network API (sdk/src/net.c). Read from the
+# code: socket/close/connect/send/recv/setsockopt as TI's sl_* (the firmware's
+# own TCP use 0x20230040: socket(2, 1, 6), setsockopt(sd, 1, 0x18, &1, 4),
+# connect and send retried on -114 every 10 ms). resolve is the firmware's
+# own wrapper (name, len, &ip, family) that takes its lock and checks mode 1
+# and status bits 2 and 8 first; address returns ip, mask, gateway, dns1,
+# dns2. mode: 0 reset, 1 station started, 2 access point started (written at
+# 0x2024F25C, 0x2024F450, 0x2024EC40; the radio not yet checked). status:
+# bit 2 joined an access point [guess, as TI's samples], bit 8 got an address.
+socket = 0x20256CC0
+close = 0x20256D0C
+connect = 0x20257058
+send = 0x20257348
+recv = 0x2025771C
+setsockopt = 0x20257790
+resolve = 0x2024EA18
+address = 0x2024DFC4
+mode = 0x20381D58
+status = 0x20381D34
+
+[fs]
+create = 0x201F2704
+open = 0x201F2864
+close = 0x201F28BC
+read = 0x201F2914
+write = 0x201F296C
+seek = 0x201F29C4
+# request 12: delete (path, work area); the firmware itself calls it from 5
+# places (e.g. 0x2006787C). Tried in the emulator.
+delete = 0x201F275C
+wait = 0x200642C4
+mode_write = 0x8400
+mode_read = 0
+# 0x8009: write, append (tried in the emulator)
+mode_append = 0x8009
+wait_code = 0x46
+
+[hooks."key.filter"]
+site = "keyscan"
+kind = "filter_result"
+signature = "uint32_t (uint32_t key_code)"
+description = "Every key scan (0 = no key). Return the code the firmware should see (0 = none). The replacement only takes effect while the module holds the input (ic_input_grab(1)); otherwise the firmware gets the key as usual. EXIT pressed twice always releases the input."
+permissions = ["ui.input"]
+
+# Touch: 0x2008DBDC, called only here, runs the
+# touch measurement and leaves the result where the UI reads it, next to the
+# key rows: block+9..+12 = x, y (big-endian 16-bit screen coordinates; 9999 =
+# no touch). The measurement's own copy is at state+0x18.. (little-endian).
+# The display driver switching a VDC5 layer to another frame buffer
+# (0x2012D860 writes the layer's address register; GR2 switches between two
+# buffers, 0x208AE000 / 0x208EDC00). Its third argument points to the new
+# buffer's address. Called from a task (CPU mode SYS), only when the screen
+# changed (9 times in 2.3 s while opening the mode list in the emulator).
+# Loading a preset (0x200C95F4): the call that reads the preset's 41-byte
+# record from the EEPROM (0x2005E4C8(address, buffer, 41)).
+[sites.preset_read]
+at = 0x200C963C
+original = 0x2005E4C8
+context = "task"
+
+[hooks."preset.record"]
+site = "preset_read"
+kind = "after_r1"
+signature = "void (uint8_t *record)"
+description = "While a preset is loaded: its 41-byte record, just read from the EEPROM and not yet applied. A module may change it for this load only (nothing is written back). Byte 1 is DATA (1 = USB-D, 0 = USB; byte 0 the mode) [V: setting it to 0 in the FT8 preset gave USB and voice-TX audio in the emulator]."
+permissions = ["radio.preset"]
+# a module may change byte 1 (DATA) to 0 or 1 and nothing else; the rest is put back
+# (: the record also holds the USB modulation level, TX bandwidths ...)
+writable = { bytes = 41, allow = { "1" = [0, 1] } }
+
+# The DV picture threads: the three message handlers that
+# use the picture buffer 0x20678584 (204,800 bytes). Each is one line of a
+# thread's message switch (BL handler, then B to the common exit), so holding
+# it back drops that message. Used to lend the buffer to a module.
+[sites.picture_a]
+at = 0x2023B570
+original = 0x2023AC64
+context = "task"
+
+[sites.picture_b]
+at = 0x2023B578
+original = 0x2023ADC4
+context = "task"
+
+[sites.picture_c]
+at = 0x2023C900
+original = 0x2023C3F8
+context = "task"
+
+[hooks."picture.guard"]
+site = ["picture_a", "picture_b", "picture_c"]
+kind = "guard"
+signature = "uint32_t (void)"
+description = "Before the DV picture threads use their picture buffer. Answer non-zero while the module uses the buffer (ic_borrow_picture): the picture message is then dropped."
+permissions = ["borrow.picture"]
+
+# The buffer itself (only the three handlers above use it)
+[borrow.picture]
+base = 0x20678584
+size = 204800
+
+[sites.display]
+at = 0x201287AC
+original = 0x2012D860
+context = "task"
+
+[hooks."display.flip"]
+site = "display"
+kind = "before_r2"
+signature = "void (const uint32_t *next)"
+description = "Just before the radio shows another screen buffer; next[0] is its address (RGB565, 480 x 272). Draw there (ic_screen_use) what must look like part of the radio's screen, so that it never flickers."
+permissions = ["ui.draw"]
+
+# The screen capture ([POWER]): the display task reads
+# its OpenVG surface, 480 x 272 at 4 bytes a pixel (0xBBGGRRxx, the bottom row
+# first), into the capture buffer, then raises the flag the capture task waits
+# for (0x20380C92). The read's call takes four arguments on the stack.
+[sites.capture_read]
+at = 0x2013C53C
+original = 0x201490FC
+context = "task"
+
+[hooks."screen.capture"]
+site = "capture_read"
+kind = "after_args4"
+signature = "void (void)"
+description = "A screen capture was just read into the capture buffer (480 x 272, 4 bytes a pixel, 0xBBGGRRxx, the bottom row first) and is not yet written: the SDK blends its overlay in here."
+permissions = ["ui.draw"]
+
+[capture]
+buffer = 0x20965300
+
+[sites.touch]
+at = 0x2008E1BC
+original = 0x2008DBDC
+context = "task"
+
+[hooks."touch.event"]
+site = "touch"
+kind = "after"
+signature = "void (void)"
+description = "After every touch measurement; read the position with ic_touch(). While the module holds the input (ic_input_grab), the firmware sees no touch."
+permissions = ["ui.input"]
+after_call = "ic__touch_after"
+
+# Where ic_touch_inject may press: a rectangle (x0, y0, x1, y1,
+# inclusive) while a 16-bit word holds a value. Nothing that transmits is ever listed. The mode
+# list's return button (the list's second row, right end; FT8 presses
+# (430, 237) to close the list), while [ui] mode_list is 0xFFFE.
+[[touch_targets]]
+name = "mode_list_return"
+rect = [392, 215, 470, 255]
+when_at = 0x203807EA
+when_value = 0xFFFE
+
+[touch]
+block = 0x203E1F1B
+state = 0x2038044C
+
+# The dials: counts the firmware copies into the touch block
+# just before the touch call (0x2008E1B0: MTU2 ch1 TCNT for MAIN, big-endian
+# 16 bit; the port 8 encoders' 8-bit counters for PBT, AF, MULTI), and the
+# "last handled" copies its UI loop compares them with. Never cleared by the
+# firmware: a step is used by copying the count into the copy.
+[dial]
+main = 0x203E1F28
+pbt = 0x203E1F2B
+af = 0x203E1F2C
+multi = 0x203E1F2D
+seen_main = 0x203E1F15
+seen_pbt = 0x203E1F18
+seen_af = 0x203E1F19
+seen_multi = 0x203E1F1A
+
+# Key codes as stored by the key scanner (0x2007F010, table 0x202E2986).
+# verified = seen to do what the name says in the emulator (notes item 69).
+[keys]
+MIC_UP   = { code = 0x01, verified = true }
+MIC_DOWN = { code = 0x02, verified = true }
+# 0x03 / 0x04: the key's function table 0x202E29C4 and the handlers; before
+# 2026-12-01 the two names were swapped. VOX/BK-IN (0x04) and AUTOTUNE/RX>CS (0x0B) are the
+# front keys the user can set to another function; VOX/BK-IN's choices include TRANSMIT.
+CALL     = { code = 0x03, verified = true }
+VOX      = { code = 0x04, verified = true }
+AUTOTUNE = { code = 0x0B, verified = false }   # from the code only
+LOCK     = { code = 0x0C, verified = false }   # from the code only
+MENU     = { code = 0x05, verified = true }
+FUNCTION = { code = 0x06, verified = true }
+MSCOPE   = { code = 0x07, verified = true }
+QUICK    = { code = 0x08, verified = true }
+EXIT     = { code = 0x09, verified = true }
+RIT      = { code = 0x0D, verified = true }
+MULTI    = { code = 0x10, verified = true }
+PBT      = { code = 0x11, verified = true }
+AF       = { code = 0x12, verified = true }
+
+# "Boot the other side next time": checked by the core during the first ui.tick
+# periods after start-up, before any module runs. Hold both keys while
+# switching the radio on, until the switch is done.
+# The launcher: QUICK held. key.filter sees
+# the QUICK code (0x08) only once, at the press [V], so the hold is read from
+# the key matrix rows the sub-CPU sends (as [side_switch] does): row, bit.
+# The launcher's button on FUNCTION page 2 (bottom right, empty in every
+# mode): shown while the FUNCTION screen is open (screen byte 6; MENU 5,
+# the main screen, QUICK and the mode list 0) on page 2 (the page byte
+# 0/1, kept after the screen closes) with no list popup over it (MAX TX
+# PWR's list: 54, QUICK: 1, else 0). Found by RAM comparison in the
+# emulator, twice.
+[launcher]
+rows = 0x203E1F1C
+quick = [1, 1]
+function_screen = 0x203807DD
+function_screen_open = 6
+function_page = 0x203E8500
+function_page_2 = 1
+popup = 0x203E1A28
+# The key the firmware's key handler (0x2007D6C0) takes: the byte at 0x2038042C + 5, written by the key
+# scan (0x2007F010, at 0x2007F0F8) at the press and cleared by the handler; the scan's result only says
+# "there is a key". The launcher writes it to give the radio a QUICK it kept back (sdk/src/launcher.c).
+# [V disassembly and emulator 2026-12-04]
+key_pending = 0x20380431
+
+# A diagnostic build only (build --pin-log):
+# every port pin, the A/D results and this firmware word (the debounced POWER
+# result), logged to IC-705/PINS.TXT for span_ms
+# from the first key scan at every start-up.
+[pin_log]
+watch = 0x20380B4C
+span_ms = 45000
+
+# The custom firmware's version on the radio's own screens: the addresses of the words the build
+# replaces (harness.py version_display_patch). Only addresses: what is there in the stock program is
+# not written here; the build runs only on a program whose SHA-256 is program_sha256 above. The
+# strings live in the resident part (ic__cfw_boot, ic__cfw_info).
+[version_display]
+boot_literal = 0x20164708   # the start-up screen: the pointer to the version text (at most 10 characters)
+boot_max = 10
+info_value = 0x20180E24     # Version screen, Main CPU value -> movw r2, #low
+info_spare = 0x20180E54     # a word whose value is already set earlier -> movt r2, #high
+info_len = 0x20180E5C       # the length -> mov r3, #length
+[side_switch]
+# POWER held at power-on until the radio is up (its first key scan, some seconds in), then at least
+# 2 s more, and let go before 30 s (core/src/side_switch.c). Measured in milliseconds, not key scans:
+# the scans run in the firmware's UI loop and slow down while it is busy (2026-12-09: the count of
+# 8 000 scans did not work on a radio). Not MENU + EXIT: that is the
+# firmware's own touch screen calibration (manual 15-5; 2026-12-03).
+# P8_7 (PWRK in Icom's service manual, as the owner read it, 2026-12-10): on a radio
+# (PINS.TXT 2026-12-10) it stays low while POWER is held from
+# power-on and goes high when it is let go; while running, a press only pulses it. P3_9 (the
+# first choice, from the firmware alone) never moved on the radio.
+power_port = 0xFCFE3220            # PPR8, the 16-bit pin read of port 8 (RZ/A1H manual, ports)
+power_bit = 7                      # P8_7, low while POWER is held from power-on [V radio]
+ms_counter = 0x2038090C            # 32-bit ms since power-on, +1 in the 1 kHz OS timer interrupt (0x20104E98) [V emulator]
+hold_ms = 2000                     # down at least this long after the first key scan
+max_ms = 30000                     # let go before this: a line that stays low is not the key
+side_flag = 0x2038089D             # 1 = running from side A, 0 = side B (0x20104958)
+write_marker = 0x20069AEC          # firmware: r0 = 0 -> marker erased (side A), else r1's 16 bytes
+marker_in_program = 0x201049F0     # the 16 bytes the stage-2 loader compares to choose side B
+                                   # (also at main 0x4F00); copied from the user's program at build time
+
+# No firmware update from the mod's side (core/src/update_guard.c): the factory updater writes the side
+# that is not running, which from the mod is the factory side. The SD-card task's command table calls the
+# updater's writer 0x2006DB48 (SET > SD card > firmware update, after the file check) with this BL; the
+# harness puts a stub there that writes nothing and returns `error`. -19 is the writer's own "file read"
+# error: the radio says the file could not be read and the update was stopped, and waits for the power
+# key [V emulator 2026-12-07: no erase or write of the flash; 0 would report success instead].
+[sites.update_write]
+at = 0x20071DD8
+original = 0x2006DB48
+context = "task"
+
+[update_guard]
+# Off until a way back to the factory side works on a radio (2026-12-09: the POWER hold did not; with the
+# guard on and no way back, a mod could not be updated at all).
+enabled = false
+site = "update_write"
+error = -19

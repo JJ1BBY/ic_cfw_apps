@@ -1,0 +1,30 @@
+[module]
+id = "org.ic705cleanroom.rx-level"
+name = "受信の音の大きさ（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "受信の音（audio.rx）の最大振幅と標本数を数え、一定の間隔でログに出す。ファームの動作は変えない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 512
+ram_bytes = 32
+
+[permissions]
+list = ["audio.read", "log"]
+
+[[settings]]
+key = "every"
+type = "int"
+label = "ログに出す間隔（ui.tick の回数）"
+default = 200
+min = 10
+max = 10000

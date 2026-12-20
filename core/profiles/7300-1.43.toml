@@ -1,0 +1,427 @@
+# Firmware profile: the IC-7300 main CPU program 1.43. Everything here
+# comes from this project's own analysis; it holds addresses and facts only, no bytes of Icom's firmware.
+# The resident part is built for this version alone: the addresses are written here, not searched
+# for at run time; another program (another SHA-256) has no profile and is refused by the build.
+# Transmitting (CLAUDE.md, the owner's rules of 2026-12-16): only the
+# radio's own voice TX (its start and stop entries), the sound it sends replaced on the way to the
+# modulator (audio.tx), and the radio's own "may transmit" judgement read before. Nothing here
+# changes a frequency, a mode, the power, the transmit range or the radio's own checks.
+
+[firmware]
+id = "7300-1.43"
+name = "IC-7300 main CPU 1.43"
+# SHA-256 of the unpacked main program (DAT main + 0x10000: u32 length, LZSS; tools/ic7300dat)
+program_sha256 = "3fe2c629e35d76b2e844e1c534ca267cb10c179fd79166174e2e96691829593d"
+# MD5 of the DAT's main as stored (the DAT's own check value): the
+# combining step (tools/ic7300dat combine) takes only this firmware
+main_md5 = "c6c8820c0e85abceaca2b93d6f5990f5"
+program_base = 0x20005000
+
+[memory]
+# The resident part and the module area: RAM the program image covers with 0xFF after the code
+# (0x2036170A), not in the scatter-load table, never written by the program in the emulator;
+# cacheable and executable.
+# 0x20390000 on is the program's initialised data (the scatter-load copy).
+code_start = 0x20361800
+code_end = 0x20390000
+# RAM after the reset stacks (0x205DCF60 down) that the program was not seen to write
+# (a candidate checked in the emulator only): heap_a for ic_alloc and the
+# resident part's zeroed variables, heap_b for what the SDK wants apart (cacheable here: the
+# IC-7300 has no known free uncached RAM), the colour layer's buffer.
+heap_a = [0x20600000, 0x20700000]
+heap_b = [0x20700000, 0x20740000]
+
+# The SDK on this radio: module files of format 4 only; permissions
+# not joined to this firmware yet (the modules that use them are refused at build and at load);
+# single functions not given here.
+[sdk]
+icm = 4
+lacks = ["net", "gps.read", "dv.read", "borrow.picture"]
+# ic_touch_inject is there but always refuses (0): no touch is given to the program here
+lacks_functions = []
+# the SD card's folder for the SDK's files (the module files, settings), the owner's choice
+# (2026-12-18); a module's own "C:\IC-705\..." path is read as
+# this folder
+sd_root = "C:\\IC-7300\\"
+
+# The colour layer (GR3, CLUT8, 480 bytes a line, 130,560 bytes for the whole screen) at a fixed
+# place: the firmware heap is too small on this radio.
+[overlay]
+color = true
+buffer = 0x20740000
+
+# The key scan (0x2002FBEC): from the front unit's status table (bytes 13-17, a bit a key position),
+# the position's code from the program's table; returns the code (0 = none) at the press, as the
+# IC-705's scan does. Called from the UI loop (0x2002FCF0) when no touch is being handled.
+[sites.keyscan]
+at = 0x2002FD2C
+original = 0x2002FBEC
+context = "task"
+
+[hooks."ui.tick"]
+site = "keyscan"
+kind = "before"
+signature = "void (void)"
+description = "Called periodically from the UI loop (key scan). Keep it short."
+permissions = []
+
+[hooks."key.event"]
+site = "keyscan"
+kind = "after_result"
+signature = "void (uint32_t key_code)"
+description = "A key was pressed (ic705.h IC_KEY_*; the radio's own code is translated). Observe only."
+permissions = ["ui.input"]
+only_nonzero = true
+
+[hooks."key.filter"]
+site = "keyscan"
+kind = "filter_result"
+signature = "uint32_t (uint32_t key_code)"
+description = "Every key scan (0 = no key). Return the key, or 0 to keep it from the radio; taken only while the module holds the input."
+permissions = ["ui.input"]
+
+# Touch: every reading of the panel goes through 0x200640E4(x *, y *, state): the front unit's
+# status table byte 19 (0 = a finger down) and bytes 20..23 (x, y, big-endian), 9999 when the state
+# asked for is not the table's. Its two callers: the UI's touch handling (0x20064960, from the UI
+# loop) and 0x20041E3C (a position read after the finger is lifted). The SDK reads the table and
+# hides the touch from the firmware there (9999) while a module holds the input.
+[sites.touch]
+at = 0x20064978
+original = 0x200640E4
+context = "task"
+
+[sites.touch_lift]
+at = 0x20041E60
+original = 0x200640E4
+context = "task"
+
+[hooks."touch.event"]
+site = ["touch", "touch_lift"]
+kind = "after_r0_r1"
+signature = "void (void)"
+description = "After every touch reading; read the position with ic_touch(). While the module holds the input, the firmware sees no touch."
+permissions = ["ui.input"]
+after_call = "ic__touch_after2"
+always = true
+
+# The front unit's status table (0x203DCAB6, 32 bytes, from SCIF3) and the program's copy of it
+# (0x203DCA96): the program compares the dials' counts with the copy and copies them when it has
+# used a step (0x200176FC MAIN, 0x200194A0 PBT, 0x20018F04 MULTI). MAIN is bytes 24-25 (big-endian
+# 16 bit), the twin PBT 27 / 28, MULTI 29 (the manual: MAIN DIAL or MULTI changes the frequency; the
+# emulator: byte 29 moves it 1 kHz a step). AF/RF-SQL are knobs, not counters (bytes 30 / 31).
+[dial]
+main = 0x203DCACE
+pbt = 0x203DCAD1
+multi = 0x203DCAD3
+af = 0x203DCAD4
+seen_main = 0x203DCAAE
+seen_pbt = 0x203DCAB1
+seen_multi = 0x203DCAB3
+
+# RTOS (CMSIS-RTOS v1 style, as the IC-705's): Thumb entry points found in the emulator:
+# osThreadCreate(def, arg) -> id or 0 (the program's ten threads are made
+# with it), osDelay(ms). Priorities are the CMSIS ones (-3 idle .. +3), the program's threads -2..+3:
+# the SDK's workers run at -3, below them all.
+[rtos]
+thread_create = 0x20187064
+delay = 0x20186D2C
+worker_priority = 0xFFFFFFFD
+
+# The firmware's file functions (: the same code as the IC-705's but for
+# the addresses they call; the modes and the wait code are those of the same file system code).
+# wait(id, code): 0x200214B0, called after each request with code 0x46 (as the IC-705's 0x200642C4).
+[fs]
+create = 0x200BC4B0
+open = 0x200BC610
+close = 0x200BC668
+read = 0x200BC6C0
+write = 0x200BC718
+seek = 0x200BC770
+delete = 0x200BC508
+wait = 0x200214B0
+mode_write = 0x8400
+mode_read = 0
+mode_append = 0x8009
+wait_code = 0x46
+
+# Key codes of the key scan (the program's position-to-code table 0x2018D9A0; positions named in
+# from the emulator and the owner's IC-7300 manual) and the SDK's code for
+# each (ic705.h IC_KEY_*; the IC-705's where the key is the same, 0x40.. for the IC-7300's own).
+# The SDK translates both ways; a code not listed reaches modules as 0x80 + the code.
+[key_map]
+"1" = 0x01    # MIC UP (position 39)
+"2" = 0x02    # MIC DN (38)
+"3" = 0x40    # TRANSMIT (0)
+"4" = 0x41    # TUNER (1)
+"18" = 0x04   # VOX/BK-IN (2)
+"15" = 0x05   # MENU (3)
+"28" = 0x06   # FUNCTION (4)
+"27" = 0x07   # M.SCOPE (5)
+"17" = 0x08   # QUICK (6)
+"8" = 0x42    # XFC (7)
+"10" = 0x43   # P.AMP/ATT (8)
+"16" = 0x44   # NOTCH (9)
+"19" = 0x45   # NB (10)
+"20" = 0x46   # NR (11)
+"21" = 0x09   # EXIT (12)
+"24" = 0x0B   # AUTO TUNE (13)
+"22" = 0x0C   # SPEECH/LOCK (14)
+"23" = 0x47   # MPAD (15)
+"9" = 0x48    # A/B (16)
+"11" = 0x49   # V/M (17)
+"13" = 0x4A   # memory channel up (18)
+"14" = 0x4B   # memory channel down (19)
+"5" = 0x0D    # RIT (20)
+"6" = 0x4C    # delta-TX (21)
+"7" = 0x4D    # CLEAR (22)
+"12" = 0x4E   # SPLIT (23)
+"26" = 0x10   # MULTI pushed (26)
+"25" = 0x11   # TWIN PBT pushed (27)
+
+# The key the program's key handler (0x2002EFBC) takes: the byte the scan writes at the press
+# (0x203901F2 + 4); it is not cleared when a key is kept from the radio, and the UI loop hands it
+# to the handler again at the next touch (0x2002FD0C): the SDK clears it when it keeps a key back.
+[keys]
+pending = 0x203901F6
+
+# The launcher (sdk/src/launcher.c): QUICK held, read from the front unit's key bits (status
+# table byte 13 bit 6 = position 6, QUICK); a short press is given back to the program through the
+# handler's byte above.
+[launcher]
+rows = 0x203DCAC3
+quick = [0, 6]
+key_pending = 0x203901F6
+
+# The front unit's status table: keys (bytes 13-17), touch (19-23),
+# dials (24-29), knobs (30, 31); the SDK reads the touch from it (sdk/src/runtime.c IC_FRONT_TABLE).
+[front]
+table = 0x203DCAB6
+
+# The RTOS's room for threads: the program's RTOS is configured for
+# exactly its own 11 threads (the TCB pool 0x20415C20 holds 11 blocks of 0x34 bytes, all taken; the
+# private stack memory is full too), so no thread of the SDK could be made. The build widens it,
+# checking every value against the stock program first:
+# - the thread count (halfword; the kernel's start 0x20187F2C clears the active-thread table up to
+#   it, the task id search 0x2018765C stops at it) and the TCB pool's size (halfword, given to the
+#   pool's set-up at the start);
+# - every literal that holds the TCB pool's or the active-thread table's address, moved to bigger
+#   ones in the resident part's data (the kernel sets both up itself at its start).
+# The SDK's threads are then made by the kernel's own task create (0x20188194, through SVC as the
+# program's wrappers call it) with stacks of their own from `stacks`, never given back.
+[rtos_extend]
+tasks = 15
+max_tasks = [0x2033604C, 11]
+tcb_size = [0x2033606C, 584]
+tcb_block = 0x34
+tcb_pool = 0x20415C20
+tcb_pool_refs = [0x20187FEC, 0x201881E8, 0x2018836C]
+active = 0x204201A4
+active_refs = [0x20186C90, 0x201874C4, 0x20187588, 0x2018767C, 0x20187FE0, 0x201881EC, 0x20188364,
+               0x201884A0, 0x201889A0, 0x201889C0]
+task_create = 0x20188194
+stacks = [0x20780000, 0x207C0000]
+
+# ---- receive and transmit audio, the voice TX memories, the radio's state ----
+
+# Receive audio: the audio timer interrupt's 0x20060630 takes 36 frames (16 bytes each, slots 0 and
+# 1) of the SSIF0 receive DMA, keeps the upper 16 bits of slot 0 at 0x203FC48A and passes them to
+# 0x2005FB44 with this BL (r0 = the 36 samples), as the IC-705's 0x200FFD34 does [V disassembly; V
+# emulator: 1,334 calls a second with the SSIF stream at 48 kHz]. The rate is the partner chip's: 48 kHz
+# taken as on the IC-705 [G].
+[sites.audio_rx]
+at = 0x200606F4
+original = 0x2005FB44
+context = "irq"
+
+[hooks."audio.rx"]
+site = "audio_rx"
+kind = "before_r0"
+signature = "void (const int16_t *samples)"
+description = "36 receive-audio samples (48 kHz, signed 16-bit, IC_AUDIO_RX_BLOCK) from an interrupt handler. Copy them and return: no waiting, no long work."
+permissions = ["audio.read"]
+
+# Transmit audio: while the radio plays a voice-TX memory, 0x200674xx takes 6 samples (8 kHz, 16-bit)
+# into a buffer on its stack and pushes them with this BL [V emulator: a 1 kHz WAV in T1 arrived here
+# 6 samples at a time, 1,338 calls for its 8,000 samples]. A handler may replace the samples.
+# Modulation only: nothing here can change where (on which frequency) the radio transmits.
+[sites.audio_tx]
+at = 0x20067530
+original = 0x2005FA30
+context = "task"
+
+[hooks."audio.tx"]
+site = "audio_tx"
+kind = "before_r0"
+signature = "void (int16_t *samples)"
+description = "While a voice-TX memory plays: the next IC_AUDIO_TX_BLOCK transmit samples (8 kHz, signed 16-bit), which the handler may replace."
+permissions = ["tx"]
+only_when = "ic__tx_audio_on"
+
+# Voice TX memories T1-T8: C:\IC-7300\VoiceTx\voicetx<n>.wav. send(ch 0..7) / stop() have the same
+# instructions as the IC-705's 0x200C1804 / 0x200C182C [V disassembly]; send(0) played T1 in the
+# emulator: transmit state 3 for the WAV's length, then 0 [V emulator]. state: the byte at +2 of the
+# voice-TX block 0x203902C9 that stop() tests (0 = idle). table: per memory 0 = recorded, 1 = empty
+# (T1 and T3 on the card: 00 01 00 01 ...) [V emulator]; it is what the voice-TX state machine's
+# check loop 0x2004B868 fills, from the literal 0x203DC916. rescan(3, 0) posts the file thread's
+# request as the card's own check does (0x200489A4, after rescan_busy() <= 0); rescan_busy() is the
+# request byte, signed [V disassembly; the card's call was rescan(3, ...) in the emulator].
+[voice_tx]
+send = 0x2004B748
+stop = 0x2004B770
+state = 0x203902CB
+table = 0x203DC916
+rescan = 0x2006A3AC
+rescan_busy = 0x2006A410
+
+# The radio's state, read only.
+[radio]
+# the operating frequency in Hz, 32-bit: one of nine copies that followed every CI-V "set frequency"
+# (14.1, 50, 7.1075, 21.2, 10.12521 MHz) [V emulator], the one placed as the IC-705's 0x20380714 is
+# (next to the mode); VFO A / B not told apart [G]
+freq = 0x20390710
+# the operating mode, the program's internal number, the same numbers as the IC-705's: LSB 0, USB 1,
+# CW 2, CW-R 3, RTTY 4, RTTY-R 5, AM 6, FM 7. Found by RAM comparison in the emulator: CI-V command 06
+# with each of the eight modes (twice, in another order), and the mode list's buttons (CW, RTTY, AM,
+# FM, USB); three other bytes follow it (0x203FF78F, 0x204045DB, 0x204159C8) [V emulator 2026-12-20].
+# The launcher reads it ([launcher] modes of each module). Read only.
+mode = 0x203DF214
+# the call sign of SET > Display > Call sign (shown on the opening screen; 10 characters, spaces after it;
+# EEPROM 0x1A90): found by entering one on the screen's keyboard in the emulator and looking for it in RAM
+# (also at 0x2039DC14 and in the screens' copies); this one sits with the settings, as the mode does.
+# Read by ic_my_call (its first 8 characters) [V emulator 2026-12-20]. Read only.
+my_call = 0x203DE53C
+# the transmit state machine (0 = receiving, 3 = transmitting) [V; emulator]
+tx_state = 0x203903F0
+# The radio's own "may transmit now" judgement: ARM, no arguments, 1 = may not, 0 = may. It starts
+# with 1 and gives 0 only when every check passes: 0x203902D5 & 0x48, the transmit-inhibit bit
+# 0x203902D8 bit 5, 0x20062B58(), and the frequency 0x200623D8() through 0x20013348 and 0x200133D8
+# (the band checks). The voice-TX state machine calls it (0x2004B94C) before keying, and 13 other
+# places [V disassembly]. In the emulator: 14.1 and 50 MHz 0, 12 MHz 1, and a voice TX asked at 12 MHz
+# was not keyed (the state machine stopped right after this call) [V]. Its 18 functions store only
+# through a pointer argument (0x20013130) [G: a walk of the BL calls].
+tx_check = 0x2001344C
+# 32-bit milliseconds since power-on: +1000 a second, every store by 0x20062F88 (the OS tick) [V emulator]
+ms_counter = 0x203903C4
+
+
+# "Boot the other side next time" by holding POWER (core/src/side_switch.c, the IC-705's [side_switch]).
+# The way back to the stock firmware: a mod is written by the radio's own
+# SD update to the side that is not running, so the stock one stays on the other side.
+# The IC-7300's "off" is a sleep with the program in RAM: the
+# loader runs only at a reset. So the resident part, at the first UI tick after a power-on with POWER
+# still held, writes the mark with the program's own writer and sets the flag its SD update sets; the
+# next switch-off then resets the CPU by the watchdog (0x20029A9C) and the loader starts the other side.
+# POWER: P1_7, read low while held; the program's own power-on (the IRQ7 handler 0x20029774) tests PPR1
+# bit 7 (ldrh [0xFCFE3200 + 4], tst #0x80) [V disassembly; the pin itself on a radio: G].
+# In the emulator: the UI loop stops about 0.5 s into a switch-off and the ms counter stops while off;
+# after a press from off the first UI tick comes 3.1 s later with POWER still down, and the program
+# stays on with POWER held 8 s [V emulator 2026-12-20].
+[version_display]
+# the custom firmware's version on the start-up screen and the Version screen: found in the emulator (the
+# start-up screen's text field filled at 300-600 M instructions, the reads while MENU > SET > Others >
+# Information > Version draws); the same forms as the IC-705's
+boot_literal = 0x20090A60   # the start-up screen: the pointer to the version text (at most 10 characters)
+boot_max = 10
+info_value = 0x200A9814     # Version screen, Main CPU value -> movw r2, #low
+info_spare = 0x200A9844     # a word whose value is already set earlier -> movt r2, #high
+info_len = 0x200A984C       # the length -> mov r3, #length
+[side_switch]
+power_port = 0xFCFE3204            # PPR1, the 16-bit pin read of port 1 (RZ/A1H manual, ports)
+power_bit = 7                      # P1_7, low while POWER is held
+ms_counter = 0x203903C4            # the [radio] ms counter (stops while the radio is off)
+hold_ms = 2000                     # down at least this long after the first UI tick of the power-on
+max_ms = 30000                     # let go before this: a line that stays low is not the key
+side_flag = 0x20390398             # 1 = running from side A, 0 = side B (the font choice, 0x20062CC0)
+write_marker = 0x20024D60          # program: r0 = 0 -> mark 0xFF (side A), else r1's 16 bytes (side B)
+marker_at = 0x18004F00             # the loader's own version mark in the flash, what it compares (0x20004374)
+done_flag = 0x20390306             # set by the program's SD update after the mark: reset at the next switch-off
+rearm_gap_ms = 1000                # no UI tick for this long: the radio was off, the next tick is a new first one
+
+# Where ic_touch_inject may press: the mode list's return button while the list is open ([ui]; the list's
+# buttons measured on the emulator's screen: 3 columns x 13-127, 138-252, 263-377, rows y 171-213,
+# 220-262; return x 390-466, y 220-262). Nothing that transmits is listed.
+[[touch_targets]]
+name = "mode_list_return"
+rect = [390, 220, 466, 262]
+when_at = 0x20390364
+when_value = 0xFE00
+
+# The mode list (the window MODE with SSB, CW, RTTY, AM, FM, DATA that a touch on the mode opens): the
+# 16-bit word is 0xFE00 while it is open, 0 else. Found by RAM comparison in the emulator (open, closed,
+# twice); MENU, FUNCTION, QUICK and the filter window leave it 0 [V emulator 2026-12-20].
+# ic_ui_mode_list_open reads it.
+[ui]
+mode_list = 0x20390364
+mode_list_open = 0xFE00
+
+# display.flip: the IC-7300 does not change screen buffers as the IC-705 does
+# (the IC-705's place has the same code here, 0x20071948, but it was never called at start-up or with
+# the menus). Its screen task (0x2007EE84) draws a frame only when something changed: it reads the GPU
+# surface into 0x2080D000 (0x2007EED4; there the bottom line comes first), writes that to the display
+# layer GR2 (0x2007EF08; GR2 at 0x20974FE0, RGB565, 960 bytes a line, the top line first), waits for the
+# GPU (0x2007EF0C), then calls 0x20079AA4 (0x2007EF1C). The hook runs before that last call: GR2 then
+# holds the frame just put on the screen [V emulator 2026-12-20: 23 frames at start-up, none in 3 s
+# with nothing changing, 2 as the mode list opens, the second one showing it; and the frame after EXIT
+# showing it closed]. The modules only read it (where the radio draws), as on the IC-705.
+[sites.display]
+at = 0x2007EF1C
+original = 0x20079AA4
+context = "task"
+
+[hooks."display.flip"]
+site = "display"
+kind = "before_buffer"
+buffer = 0x20974FE0
+signature = "void (const uint32_t *next)"
+description = "Just after the radio put a new frame on its screen (it draws one only when something changed); next[0] is its address (RGB565, 480 x 272, 960 bytes a line). Read it to see where the radio draws."
+permissions = ["ui.draw"]
+
+# The radio's clock: plain binary bytes, year - 2000, month, day, the weekday
+# (1 << day of the week), hour, minute, second. The program's main loop (0x20049D38 -> 0x20048760)
+# copies them each pass from its copy of the clock chip (0x2039031F, RIIC1 0x32, BCD) [V disassembly].
+# Set by CI-V 1A 05 00 95 (12:34) and 00 94 (2026-12-20) in the emulator, the bytes were 26 12 20 1 12
+# 34 0 and the screen showed 12:34 [V emulator 2026-12-20]. The emulator's clock chip gives no new
+# time after start-up, so there the clock stands still; how often the chip's copy is renewed on a
+# radio (each second?) is not known [G].
+[clock]
+base = 0x203902BB
+order = "ymd"
+
+# Tuning as a CI-V command does it (the IC-705's [tune]): the handlers of the
+# commands 05 (set the operating frequency, 5 BCD bytes) and 06 (set the mode, and the filter), ARM,
+# from the program's CI-V command table (16 bytes an entry from 0x2018ABAC: 00, 01, 02, 03, 04, then
+# 05 -> 0x2000BE30, 06 -> 0x2000C074). Each takes the data's length in r0 and reads the data at `data`
+# (0x2000BD30 copies it from the pointer 0x2000C298, 0x2000BE44 from 0x2000B228 + 2); 0 = done, 2 =
+# refused. Found by executed blocks with and without a CI-V frame in the emulator, then the table
+# [V disassembly; emulator]. The program's own checks (the transmit range among
+# them) are not touched: the SDK only calls what a CI-V frame would.
+[preset]
+# Preset memories (MENU page 2 > PRESET; a firmware update's, not in the manual):
+# `select` the list position the preset screen loads, `load` the function its "YES" runs (no arguments;
+# unloads one in use, saves the settings, applies the preset, marks it in use), `active` the preset in use
+# (0-based, 0xFF = none), `unload` the "YES" of the release (brings back the settings saved at the load).
+# Found in the emulator: the reads and writes while YES loaded 2: FT8; both are in the YES table 0x2004E92C.
+select = 0x20390222
+load = 0x2004E220
+active = 0x203DC94E
+unload = 0x2004E2A4
+
+# Loading a preset (0x2004D1C8): the call that reads the preset's 46-byte record from the EEPROM
+# (0x2001E510(address 0x20 + 46 n, buffer, 46)).
+[sites.preset_read]
+at = 0x2004D210
+original = 0x2001E510
+context = "task"
+
+[hooks."preset.record"]
+site = "preset_read"
+kind = "after_r1"
+signature = "void (uint8_t *record)"
+description = "While a preset is loaded: its 46-byte record, just read from the EEPROM and not yet applied. A module may change it for this load only (nothing is written back). Byte 1 is DATA (1 = USB-D, 0 = USB)."
+permissions = ["radio.preset"]
+writable = { bytes = 46, allow = { "1" = [0, 1] } }
+
+[tune]
+data = 0x20396CBE
+set_freq = 0x2000BE30
+set_mode = 0x2000C074

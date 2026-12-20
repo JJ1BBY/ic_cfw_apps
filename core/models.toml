@@ -1,0 +1,58 @@
+# Radio models the harness builds for: what
+# differs by model, not by firmware version (the profiles hold that). Facts
+# from this project's own analysis only; no bytes of Icom's firmware.
+#
+# profiles:  a profile whose id starts with this is for the model
+# fpu:       the floating-point builds allowed for the model, the first the default
+#            ("vfpv3": d0-d31 and [build] neon; "vfpv3-d16": d0-d15, no NEON)
+# missing:   functions the radio does not have: permission -> {reason, hooks}
+# fw_heap_*: the firmware's own C heap (ic_fw_alloc): its size, the most lent to
+#            modules in all, the free bytes always left to the firmware; declare:
+#            a module with "heap.firmware" must state [resources] fw_heap_bytes
+
+[ic705]
+name = "IC-705"
+profiles = "705-"
+fpu = ["vfpv3", "vfpv3-d16"]
+fw_heap_total = 917500          # 0x20750A44-0x20830A40
+fw_heap_cap = 131072
+fw_heap_reserve = 200000
+fw_heap_declare = false
+
+[ic705.missing]
+
+[ic7300]
+name = "IC-7300"
+profiles = "7300-"
+# the RTOS saves only s0-s31 (d0-d15) at a thread switch (0x20005800 / 0x20005874)
+fpu = ["vfpv3-d16"]
+fw_heap_total = 348156          # 0x20587B64-0x205DCB60
+# measured in the IC-7300 emulator (emu_unicorn/heap7300.py, heap7300_step.py
+# 4.1, 4.2): 101,768 free at the main screen, 48,816 at the least (confirming a settings load from the
+# SD card: 52,952 used for a moment); with the whole cap lent the firmware keeps 85,384, 1.6 times that
+fw_heap_cap = 16384
+fw_heap_reserve = 81920
+fw_heap_declare = true
+# 2026-12-20: ic_fw_alloc on the IC-7300 gives memory from the SDK's own heap_a
+# (1 MiB here), not from the firmware's heap: nothing is borrowed, so the cap and the declaration above
+# do not apply (they stay for a resident part that would lend the firmware's heap)
+fw_heap_from = "heap_a"
+
+[ic7300.missing.net]
+reason = "has no wireless LAN"
+hooks = []
+
+[ic7300.missing."gps.read"]
+reason = "has no GPS receiver"
+hooks = ["gps.nmea"]
+
+[ic7300.missing."dv.read"]
+reason = "has no D-STAR (DV)"
+hooks = ["dv.slowdata"]
+
+[ic7300.missing."borrow.picture"]
+reason = "has no D-STAR picture function"
+hooks = ["picture.guard"]
+
+# the IC-7300 has preset memories (MENU page 2 > PRESET), added by a firmware update and not in its
+# instruction manual: joined in the profile (2026-12-20)

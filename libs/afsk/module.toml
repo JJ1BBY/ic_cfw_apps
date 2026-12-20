@@ -1,0 +1,34 @@
+[module]
+id = "org.ic705cleanroom.lib-afsk"
+name = "AFSK（共通の部品）"
+short = "AFSK"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "1200 bps の AFSK（Bell 202）と AX.25 の UI フレーム：受信（復調、FCS、DCD）と送信（本体のボイス送信のメモリーの音を差し替える）。SD のライブラリ AFSK.ICL として、使うモジュール（[depends] libraries = [\"afsk\"]）が入るときだけ heap_a に読み込まれる。周波数とモードは変えない。元は APRS のモジュールのコード（mods/aprs/src の aprs_rx.c、aprs_tx.c、aprs_send.c、MIT）。"
+sdk = ">=0.2, <0.3"
+# the radios the one library file is for (format 4)
+models = ["ic705", "ic7300"]
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[library]
+number = 1
+stop = "lib_stop"
+
+[library.exports]
+afsk = ["ic_afsk_listen", "ic_afsk_recv", "ic_afsk_busy", "aprs_fcs"]
+tx = ["ic_afsk_prepare", "ic_afsk_restore", "ic_afsk_send"]
+
+[hooks]
+"audio.rx" = "lib_rx"
+"audio.tx" = "lib_tx"
+"ui.tick" = "lib_tick"
+
+[resources]
+code_bytes = 8192
+ram_bytes = 2048
+
+[permissions]
+list = ["tx", "audio.read", "sd", "heap", "thread", "log"]

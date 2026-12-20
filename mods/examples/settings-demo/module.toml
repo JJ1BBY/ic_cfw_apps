@@ -1,0 +1,43 @@
+[module]
+id = "org.ic705cleanroom.settings-demo"
+name = "ランチャーと設定の見本"
+short = "SETDEMO"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "QUICK の長押しの一覧に SETTINGS DEMO として出る。選ぶと設定 count を 1 増やして SD の IC-705 フォルダーの SETDEMO.SET に保存する。起動時に SD の値を読む。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[launcher]
+name = "SETTINGS DEMO"
+entry = "on_launch"
+order = 10
+modes = ["any"]
+
+[resources]
+code_bytes = 4096
+ram_bytes = 512
+
+[permissions]
+list = ["settings", "thread", "log"]
+
+[[settings]]
+key = "count"
+type = "int"
+label = "ランチャーから開いた回数"
+default = 0
+min = 0
+max = 9999
+
+[[settings]]
+key = "greeting"
+type = "str"
+label = "あいさつ（見本の文字列）"
+default = "hello"
+max = 16

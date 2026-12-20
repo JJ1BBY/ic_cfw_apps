@@ -1,0 +1,25 @@
+[module]
+id = "org.ic705cleanroom.tick-counter"
+name = "周期の回数を数える（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "ui.tick が呼ばれた回数を RAM に数えるだけ。目に見える変化はない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 256
+ram_bytes = 16
+
+[permissions]
+list = []
+
+[[tests]]
+name = "呼ばれている"
+steps = [ { wait_ms = 1000 }, { expect_ram = { symbol = "counter", op = ">", value = 0 } } ]

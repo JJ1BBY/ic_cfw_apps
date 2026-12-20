@@ -1,0 +1,351 @@
+# cty.dat entity (its primary prefix, as in CTY.BIN) -> flag-icons name (ISO 3166-1 alpha-2 in
+# lower case, or gb-eng / gb-sct / gb-wls / gb-nir); "-" = no flag shown. MIT (tools/ft8cty).
+# Made by hand from the entity names: a territory with a flag of its
+# own in flag-icons gets it, other islands and parts get the flag of the country they belong to.
+prefix,flag,entity
+1A,-,Sov Mil Order of Malta
+1S,-,Spratly Islands
+3A,mc,Monaco
+3B6,mu,Agalega & St. Brandon
+3B8,mu,Mauritius
+3B9,mu,Rodriguez Island
+3C,gq,Equatorial Guinea
+3C0,gq,Annobon Island
+3D2,fj,Fiji
+3D2/c,fj,Conway Reef
+3D2/r,fj,Rotuma Island
+3DA,sz,Kingdom of Eswatini
+3V,tn,Tunisia
+3W,vn,Vietnam
+3X,gn,Guinea
+3Y/b,bv,Bouvet
+3Y/p,no,Peter 1 Island
+4J,az,Azerbaijan
+4L,ge,Georgia
+4O,me,Montenegro
+4S,lk,Sri Lanka
+4U1I,un,ITU HQ
+4U1U,un,United Nations HQ
+4U1V,un,Vienna Intl Ctr
+4W,tl,Timor - Leste
+4X,il,Israel
+5A,ly,Libya
+5B,cy,Cyprus
+5H,tz,Tanzania
+5N,ng,Nigeria
+5R,mg,Madagascar
+5T,mr,Mauritania
+5U,ne,Niger
+5V,tg,Togo
+5W,ws,Samoa
+5X,ug,Uganda
+5Z,ke,Kenya
+6W,sn,Senegal
+6Y,jm,Jamaica
+7O,ye,Yemen
+7P,ls,Lesotho
+7Q,mw,Malawi
+7X,dz,Algeria
+8P,bb,Barbados
+8Q,mv,Maldives
+8R,gy,Guyana
+9A,hr,Croatia
+9G,gh,Ghana
+9H,mt,Malta
+9J,zm,Zambia
+9K,kw,Kuwait
+9L,sl,Sierra Leone
+9M2,my,West Malaysia
+9M6,my,East Malaysia
+9N,np,Nepal
+9Q,cd,Dem. Rep. of the Congo
+9U,bi,Burundi
+9V,sg,Singapore
+9X,rw,Rwanda
+9Y,tt,Trinidad & Tobago
+A2,bw,Botswana
+A3,to,Tonga
+A4,om,Oman
+A5,bt,Bhutan
+A6,ae,United Arab Emirates
+A7,qa,Qatar
+A9,bh,Bahrain
+AP,pk,Pakistan
+BS7,-,Scarborough Reef
+BV,tw,Taiwan
+BV9P,tw,Pratas Island
+BY,cn,China
+C2,nr,Nauru
+C3,ad,Andorra
+C5,gm,The Gambia
+C6,bs,Bahamas
+C9,mz,Mozambique
+CE,cl,Chile
+CE0X,cl,San Felix & San Ambrosio
+CE0Y,cl,Easter Island
+CE0Z,cl,Juan Fernandez Islands
+CE9,aq,Antarctica
+CM,cu,Cuba
+CN,ma,Morocco
+CP,bo,Bolivia
+CT,pt,Portugal
+CT3,pt,Madeira Islands
+CU,pt,Azores
+CX,uy,Uruguay
+CY0,ca,Sable Island
+CY9,ca,St. Paul Island
+D2,ao,Angola
+D4,cv,Cabo Verde
+D6,km,Comoros
+DL,de,Fed. Rep. of Germany
+DU,ph,Philippines
+E3,er,Eritrea
+E4,ps,Palestine
+E5/n,ck,North Cook Islands
+E5/s,ck,South Cook Islands
+E6,nu,Niue
+E7,ba,Bosnia-Herzegovina
+EA,es,Spain
+EA6,es,Balearic Islands
+EA8,es,Canary Islands
+EA9,es,Ceuta & Melilla
+EI,ie,Ireland
+EK,am,Armenia
+EL,lr,Liberia
+EP,ir,Iran
+ER,md,Moldova
+ES,ee,Estonia
+ET,et,Ethiopia
+EU,by,Belarus
+EX,kg,Kyrgyzstan
+EY,tj,Tajikistan
+EZ,tm,Turkmenistan
+F,fr,France
+FG,gp,Guadeloupe
+FH,yt,Mayotte
+FJ,bl,St. Barthelemy
+FK,nc,New Caledonia
+FK/c,nc,Chesterfield Islands
+FM,mq,Martinique
+FO,pf,French Polynesia
+FO/a,pf,Austral Islands
+FO/c,fr,Clipperton Island
+FO/m,pf,Marquesas Islands
+FP,pm,St. Pierre & Miquelon
+FR,re,Reunion Island
+FS,mf,St. Martin
+FT/g,tf,Glorioso Islands
+FT/j,tf,"Juan de Nova, Europa"
+FT/t,tf,Tromelin Island
+FT/w,tf,Crozet Island
+FT/x,tf,Kerguelen Islands
+FT/z,tf,Amsterdam & St. Paul Is.
+FW,wf,Wallis & Futuna Islands
+FY,gf,French Guiana
+G,gb-eng,England
+GD,im,Isle of Man
+GI,gb-nir,Northern Ireland
+GJ,je,Jersey
+GM,gb-sct,Scotland
+GM/s,gb-sct,Shetland Islands
+GU,gg,Guernsey
+GW,gb-wls,Wales
+H4,sb,Solomon Islands
+H40,sb,Temotu Province
+HA,hu,Hungary
+HB,ch,Switzerland
+HB0,li,Liechtenstein
+HC,ec,Ecuador
+HC8,ec,Galapagos Islands
+HH,ht,Haiti
+HI,do,Dominican Republic
+HK,co,Colombia
+HK0/a,co,San Andres & Providencia
+HK0/m,co,Malpelo Island
+HL,kr,Republic of Korea
+HP,pa,Panama
+HR,hn,Honduras
+HS,th,Thailand
+HV,va,Vatican City
+HZ,sa,Saudi Arabia
+I,it,Italy
+IG9,it,African Italy
+IS,it,Sardinia
+IT9,it,Sicily
+J2,dj,Djibouti
+J3,gd,Grenada
+J5,gw,Guinea-Bissau
+J6,lc,St. Lucia
+J7,dm,Dominica
+J8,vc,St. Vincent
+JA,jp,Japan
+JD/m,jp,Minami Torishima
+JD/o,jp,Ogasawara
+JT,mn,Mongolia
+JW,sj,Svalbard
+JW/b,sj,Bear Island
+JX,sj,Jan Mayen
+JY,jo,Jordan
+K,us,United States
+KG4,us,Guantanamo Bay
+KH0,mp,Mariana Islands
+KH1,us,Baker & Howland Islands
+KH2,gu,Guam
+KH3,us,Johnston Island
+KH4,us,Midway Island
+KH5,us,Palmyra & Jarvis Islands
+KH6,us,Hawaii
+KH7K,us,Kure Island
+KH8,as,American Samoa
+KH8/s,as,Swains Island
+KH9,us,Wake Island
+KL,us,Alaska
+KP1,us,Navassa Island
+KP2,vi,US Virgin Islands
+KP4,pr,Puerto Rico
+KP5,pr,Desecheo Island
+LA,no,Norway
+LU,ar,Argentina
+LX,lu,Luxembourg
+LY,lt,Lithuania
+LZ,bg,Bulgaria
+OA,pe,Peru
+OD,lb,Lebanon
+OE,at,Austria
+OH,fi,Finland
+OH0,ax,Aland Islands
+OJ0,ax,Market Reef
+OK,cz,Czech Republic
+OM,sk,Slovak Republic
+ON,be,Belgium
+OX,gl,Greenland
+OY,fo,Faroe Islands
+OZ,dk,Denmark
+P2,pg,Papua New Guinea
+P4,aw,Aruba
+P5,kp,DPR of Korea
+PA,nl,Netherlands
+PJ2,cw,Curacao
+PJ4,bq,Bonaire
+PJ5,bq,Saba & St. Eustatius
+PJ7,sx,Sint Maarten
+PY,br,Brazil
+PY0F,br,Fernando de Noronha
+PY0S,br,St. Peter & St. Paul
+PY0T,br,Trindade & Martim Vaz
+PZ,sr,Suriname
+R1FJ,ru,Franz Josef Land
+S0,eh,Western Sahara
+S2,bd,Bangladesh
+S5,si,Slovenia
+S7,sc,Seychelles
+S9,st,Sao Tome & Principe
+SM,se,Sweden
+SP,pl,Poland
+ST,sd,Sudan
+SU,eg,Egypt
+SV,gr,Greece
+SV/a,gr,Mount Athos
+SV5,gr,Dodecanese
+SV9,gr,Crete
+T2,tv,Tuvalu
+T30,ki,Western Kiribati
+T31,ki,Central Kiribati
+T32,ki,Eastern Kiribati
+T33,ki,Banaba Island
+T5,so,Somalia
+T7,sm,San Marino
+T8,pw,Palau
+TA,tr,Asiatic Turkey
+TA1,tr,European Turkey
+TF,is,Iceland
+TG,gt,Guatemala
+TI,cr,Costa Rica
+TI9,cr,Cocos Island
+TJ,cm,Cameroon
+TK,fr,Corsica
+TL,cf,Central African Republic
+TN,cg,Republic of the Congo
+TR,ga,Gabon
+TT,td,Chad
+TU,ci,Cote d'Ivoire
+TY,bj,Benin
+TZ,ml,Mali
+UA,ru,European Russia
+UA2,ru,Kaliningrad
+UA9,ru,Asiatic Russia
+UK,uz,Uzbekistan
+UN,kz,Kazakhstan
+UR,ua,Ukraine
+V2,ag,Antigua & Barbuda
+V3,bz,Belize
+V4,kn,St. Kitts & Nevis
+V5,na,Namibia
+V6,fm,Micronesia
+V7,mh,Marshall Islands
+V8,bn,Brunei Darussalam
+VE,ca,Canada
+VK,au,Australia
+VK0H,hm,Heard Island
+VK0M,au,Macquarie Island
+VK9C,cc,Cocos (Keeling) Islands
+VK9L,au,Lord Howe Island
+VK9M,au,Mellish Reef
+VK9N,nf,Norfolk Island
+VK9W,au,Willis Island
+VK9X,cx,Christmas Island
+VP2E,ai,Anguilla
+VP2M,ms,Montserrat
+VP2V,vg,British Virgin Islands
+VP5,tc,Turks & Caicos Islands
+VP6,pn,Pitcairn Island
+VP6/d,pn,Ducie Island
+VP8,fk,Falkland Islands
+VP8/g,gs,South Georgia Island
+VP8/h,aq,South Shetland Islands
+VP8/o,aq,South Orkney Islands
+VP8/s,gs,South Sandwich Islands
+VP9,bm,Bermuda
+VQ9,io,Chagos Islands
+VR,hk,Hong Kong
+VU,in,India
+VU4,in,Andaman & Nicobar Is.
+VU7,in,Lakshadweep Islands
+XE,mx,Mexico
+XF4,mx,Revillagigedo
+XT,bf,Burkina Faso
+XU,kh,Cambodia
+XW,la,Laos
+XX9,mo,Macao
+XZ,mm,Myanmar
+YA,af,Afghanistan
+YB,id,Indonesia
+YI,iq,Iraq
+YJ,vu,Vanuatu
+YK,sy,Syria
+YL,lv,Latvia
+YN,ni,Nicaragua
+YO,ro,Romania
+YS,sv,El Salvador
+YU,rs,Serbia
+YV,ve,Venezuela
+YV0,ve,Aves Island
+Z2,zw,Zimbabwe
+Z3,mk,North Macedonia
+Z6,xk,Republic of Kosovo
+Z8,ss,Republic of South Sudan
+ZA,al,Albania
+ZB,gi,Gibraltar
+ZC4,gb,UK Base Areas on Cyprus
+ZD7,sh-hl,St. Helena
+ZD8,sh-ac,Ascension Island
+ZD9,sh-ta,Tristan da Cunha & Gough
+ZF,ky,Cayman Islands
+ZK3,tk,Tokelau Islands
+ZL,nz,New Zealand
+ZL7,nz,Chatham Islands
+ZL8,nz,Kermadec Islands
+ZL9,nz,N.Z. Subantarctic Is.
+ZP,py,Paraguay
+ZS,za,South Africa
+ZS8,za,Pr. Edward & Marion Is.

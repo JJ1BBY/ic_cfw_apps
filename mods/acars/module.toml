@@ -1,0 +1,86 @@
+[module]
+id = "org.ic705cleanroom.acars"
+name = "ACARS RX List（開発中）"
+short = "ACARS"                   # the settings file C:\IC-705\ACARS.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "AM で受けた音から VHF の ACARS（2400 bps の MSK）の電文を取り出し、画面の下の 120 px に ACARS RX List（左にレーダースコープ、右にリスト）を出す。本文に緯度経度（節の 2 つの形）があれば、自局（GPS、なければ設定の lat / lon）からの距離と方位をリストとレーダースコープに出す。SD カードの IC-705\\ACARS\\REG.BIN（tools/acars/regbin.py が作る）があれば、機体記号の国の旗を出す。[DETAIL] で選んだ機体の最後の電文の本文を出す。受信だけ：送信しない。始めたとき ACARS の周波数（設定 freq）にいなければ「TUNE 131.450 MHz AM?」と聞き、YES のときだけ周波数と AM（FIL1）を CI-V と同じ道で合わせる（下の段の周波数を触ると、次の周波数を聞く）。ADS-C は扱わない。ブロックの検査（BCS）は決まりが未確定なので確かめていない（文字ごとのパリティだけ）。ログ（C:\\IC-705\\ACARSLOG.TXT）の既定は切。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"                 # EXIT on the DETAIL page
+"display.flip" = "on_flip"              # the list only where the radio draws nothing
+
+# QUICK held (or FUNCTION page 2): starts and stops it. Any mode: it asks to
+# tune to an ACARS frequency in AM (the owner, 2026-12-13; before: AM only).
+[launcher]
+name = "ACARS RX List"
+entry = "on_launch"
+stop = "on_stop"
+order = 40
+modes = ["any"]
+
+[resources]
+code_bytes = 24576
+ram_bytes = 4096
+
+# no "tx": it receives only. "radio.tune": the frequency and AM, only after YES
+[permissions]
+list = ["audio.read", "thread", "heap", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '受けた電文を SD カードの C:\IC-705\ACARSLOG.TXT に書く（既定は切）'
+default = false
+
+[[settings]]
+key = "freq"
+type = "str"
+label = "ACARS の周波数（MHz、4 つまで、空白で区切る。例 131.450 131.550）。始めたときにこのどれにもいなければ、最初の周波数に合わせるか聞く。131.450 は持ち主の録音で受けた周波数"
+default = "131.450"
+max = 40
+
+[[settings]]
+key = "show_bad"
+type = "bool"
+label = "文字のパリティが合わない電文も出す（色を変えて出す。既定は出さない）"
+default = false
+
+[[settings]]
+key = "range"
+type = "int"
+label = "レーダースコープのレンジ（km：100、200、400、600。レーダースコープを触ると次の段）"
+default = 400
+min = 100
+max = 600
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "自局の緯度（度。例 35.9724。GPS が測位していないときに使う。空なら使わない）"
+default = ""
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "自局の経度（度。例 138.3588。西経は - を付ける）"
+default = ""
+max = 16
+
+[[tests]]
+name = "読み込まれると準備をし、始めるまでは何もしない"
+steps = [
+  { wait_ms = 1500 },
+  { expect_log = "acars.ready" },
+  { expect_ram = { symbol = "acars_on", op = "==", value = 0 } },
+  { expect_ram = { symbol = "acars_frames", op = "==", value = 0 } },
+]

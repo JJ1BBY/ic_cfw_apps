@@ -1,0 +1,67 @@
+[module]
+models = ["ic705", "ic7300"]   # one file for both
+id = "org.ic705cleanroom.msk144"
+name = "MSK144 RX（強い信号だけ）"
+short = "MSK144"                  # the settings file C:\IC-705\MSK144.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "受信の音（USB）から流星散乱の MSK144 を解読し、画面の下の 120 px に一覧を出す。決まりは受けた信号から割り出したもの（WSJT-X のコードは使っていない）。誤り訂正のパリティはまだ分からないので、CRC が合う強いピングだけを解く。文は ft8_lib（MIT）で読む。SD カードの IC-705\\MSK144\\ALL.TXT に解けた文、CW.CSV に符号語（パリティを割り出す材料）を書く。受信だけ：送信しない、周波数も変えない（50.260 や 28.145 MHz の USB には持ち主が合わせる）。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"display.flip" = "on_flip"
+
+[launcher]
+name = "MSK144 RX"
+entry = "on_launch"
+stop = "on_stop"
+order = 45
+modes = ["any"]
+
+[build]
+# ft8_lib (MIT), approved by the user on 2026-11-28: only the 77-bit message's text
+sources = ["third_party/ft8_lib/ft8/message.c", "third_party/ft8_lib/ft8/text.c"]
+include = ["third_party/ft8_lib"]
+
+[resources]
+code_bytes = 40960
+ram_bytes = 8192
+
+# receive only: no "tx", no "radio.tune"
+[permissions]
+list = ["audio.read", "thread", "heap", "fpu", "libc", "log", "ui.draw", "ui.input", "time.read", "radio.read", "settings", "sd"]
+
+[[settings]]
+key = "threshold"
+type = "int"
+label = "ピングとみなす強さ（雑音より何 dB 上。既定 4）"
+default = 4
+min = 2
+max = 20
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '解けた文を SD カードの C:\IC-705\MSK144\ALL.TXT に書く'
+default = true
+
+[[settings]]
+key = "cw_log"
+type = "bool"
+label = '符号語を C:\IC-705\MSK144\CW.CSV に書く（パリティを割り出す材料）'
+default = true
+
+[[tests]]
+name = "読み込まれると準備をし、始めるまでは何もしない"
+steps = [
+  { wait_ms = 2000 },
+  { expect_log = "msk144.ready" },
+  { expect_ram = { symbol = "msk_on", op = "==", value = 0 } },
+]

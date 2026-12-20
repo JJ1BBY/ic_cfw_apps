@@ -1,0 +1,41 @@
+[module]
+id = "org.ic705cleanroom.cw-keyer"
+name = "本体のキーヤーで文を送る（見本）"
+short = "CWKEYER"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "QUICK の長押しの一覧に CW KEYER として出る（CW と CW-R のときだけ）。send を入れてビルドしたときだけ、選ぶと本体の CW キーヤーで text を送る（SDK の送信の頼み ic_tx_request。送信の範囲・周波数には触れない）。既定は send が切で、何も送らない。頼みの答えと状態、送出中の印、KEY SPEED、ブレークイン、送信の状態を RAM とログに出す。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[launcher]
+name = "CW KEYER"
+entry = "on_launch"
+order = 30
+modes = ["CWALL"]
+
+[resources]
+code_bytes = 1536
+ram_bytes = 256
+
+[permissions]
+list = ["tx", "radio.read", "radio.tune", "log"]
+
+[[settings]]
+key = "send"
+type = "bool"
+label = "送る（切のときは ic_tx_request を呼ばない）"
+default = false
+
+[[settings]]
+key = "text"
+type = "str"
+label = "送る文"
+default = "TEST"
+max = 128

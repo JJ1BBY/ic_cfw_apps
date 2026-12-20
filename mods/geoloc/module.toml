@@ -1,0 +1,85 @@
+[module]
+id = "org.ic705cleanroom.geoloc"
+name = "位置表示"
+short = "GEOLOC"                 # the settings file C:\IC-705\GEOLOC.SET
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "SD カードの IC-705\\GEO にある市区町村・町丁・SOTA-POTA 区域の表（tools/geodata/README.md）から、位置を引いて全画面に表示する。位置は SD の設定ファイル GEOLOC.SET（前の GEOLOC.CFG は初回に 1 回だけ移す）、なければ module.toml の値。画面はランチャー（GEOLOC）か開くキー（既定 MSCOPE）で開き、EXIT か同じキーで閉じる。本体 EEPROM には書かない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[launcher]
+name = "GEOLOC"
+entry = "on_launch"              # opens the position screen (main.c: a flag, the worker opens it)
+order = 30
+modes = ["any"]
+# no stop function: the module changes none of the radio's settings; its
+# worker sees ic_module_stopping(), closes the table files and returns
+
+[hooks]
+"ui.tick" = "on_tick"
+"key.filter" = "on_key"
+"touch.event" = "on_touch"
+
+[resources]
+code_bytes = 32768
+ram_bytes = 24576
+
+[permissions]
+list = ["sd", "ui.draw", "ui.input", "thread", "heap", "fpu", "libc", "log", "gps.read", "settings"]
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "緯度（例 35.9724）"
+default = "35.9724"
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "経度（例 138.3588）"
+default = "138.3588"
+max = 16
+
+[[settings]]
+key = "open_key"
+type = "int"
+label = "画面を開くキー（既定 MSCOPE）"
+default = 7
+min = 1
+max = 18
+
+[[settings]]
+key = "gps"
+type = "int"
+label = "GPS の位置を使う（1 使う／0 使わない）"
+default = 1
+min = 0
+max = 1
+
+[[settings]]
+key = "near_n"
+type = "int"
+label = "近くの点の表示件数"
+default = 3
+min = 0
+max = 5
+
+[[settings]]
+key = "style"
+type = "int"
+label = "画面の形（1 本体の形（色の層があるとき）／0 2 色の簡単な形）"
+default = 1
+min = 0
+max = 1
+
+[[tests]]
+name = "SD 無しで起動してログが出る"
+steps = [
+  { wait_ms = 8000 },
+  { expect_log = "geo.err=" },
+]

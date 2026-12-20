@@ -1,0 +1,29 @@
+[module]
+id = "org.ic705cleanroom.ui-demo"
+name = "画面の部品の見本（ガイドライン）"
+short = "UIDEMO"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "SDK の画面の部品（タイトルの帯、一覧、横のボタン、格子のボタン、確認の窓、スライダー）を色の層に描く見本。ランチャーから選ぶと 1 枚目を出し、MULTI で次の画面、EXIT で閉じる。出している間はダイヤルの回しを数える（入力を横取りしているので、本体は動かない）。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+"key.event" = "on_key"
+
+[launcher]
+name = "UI DEMO"
+entry = "on_launch"
+order = 90
+modes = ["any"]
+
+[resources]
+code_bytes = 4096
+ram_bytes = 256
+
+[permissions]
+list = ["ui.draw", "ui.input", "log"]

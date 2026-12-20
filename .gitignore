@@ -1,0 +1,16 @@
+# Icom firmware, anything made from it, and each user's own files stay local (never in Git)
+*.dat
+*.DAT
+*.flash.bin
+*.img
+/firmware/
+/work/
+/out/
+# signing keys (each user makes their own)
+*.key
+keys/
+# data that cannot be published (see README): made by each user
+*.ICM
+*.ICL
+__pycache__/
+.venv/

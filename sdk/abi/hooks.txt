@@ -1,0 +1,15 @@
+# The hooks as numbered for module files of format 4: a module
+# file names the hook by this number; each resident part maps it to its own table (a hook
+# its radio lacks: the module is refused). Append only, never renumbered or reused.
+1 ui.tick
+2 key.event
+3 key.filter
+4 touch.event
+5 display.flip
+6 screen.capture
+7 audio.rx
+8 audio.tx
+9 preset.record
+10 picture.guard
+11 gps.nmea
+12 dv.slowdata

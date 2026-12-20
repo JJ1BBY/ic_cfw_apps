@@ -1,0 +1,22 @@
+[module]
+id = "org.ic705cleanroom.text-band"
+name = "本体の字の帯（見本、ランチャーなし）"
+short = "TEXTBAND"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "[launcher] を持たないモジュールが ic_text で本体の字を描く見本。起動の 1 秒後に画面の下に黒い帯を出し、本体の字で 3 行を書く。字が全部描かれると ic_text_pending() が 0 に戻る（emu_unicorn/emutests/test_text_band.py）。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 2048
+ram_bytes = 64
+
+[permissions]
+list = ["ui.draw", "log"]

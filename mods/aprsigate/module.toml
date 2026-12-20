@@ -1,0 +1,139 @@
+[module]
+id = "org.ic705cleanroom.aprsigate"
+name = "APRS IGATE（開発中）"
+short = "APRSI"                   # the settings file C:\IC-705\APRSI.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL、地図）に、本体の WLAN から APRS-IS（インターネットの APRS のサーバー）へのつなぎを足した、受信専用の I ゲート。電波の送信の部分は入っていない（権限 tx なし、audio.tx のフックなし）ので、ネットから来たものが電波に出る道はない。画面の [NET] のページで [NET: ON] にすると設定 server にログインし（パスコードがなければ受け取りだけ）、まわり range_km の局を一覧と地図に別の色で出す。サーバーがパスコードを認めたときだけ [IGATE: ON] にでき、電波で受けたパケットを決まりに従って APRS-IS へ送る（qAO）。どれも始めるたびに切。本体がアクセスポイントの形のときはつながない。〜8 節。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"                 # EXIT on DETAIL and the question
+"display.flip" = "on_flip"              # the list only where the radio draws nothing
+
+[depends]
+libraries = ["afsk"]                      # the common AFSK part (AFSK.ICL): demodulator, the sound, T7
+
+[launcher]
+name = "APRS IGATE"
+entry = "on_launch"
+stop = "on_stop"
+order = 44
+modes = ["any"]
+
+[build]
+# APRS RX's sources, shared, not copied (IC_CFG_IGATE turns on what APRS IGATE changes in
+# them). Not aprs_send.c and aprs_tx.c: src/aprs_nosend.c stands in. The APRS-IS client is
+# APRS PLUS's aprs_is.c (plain C, tests/test_aprs_is.py). Its own: src/aprs_net.c.
+sources = [
+    "mods/aprs/src/aprs.c",
+    "mods/aprs/src/aprs_ax25.c",
+    "mods/aprs/src/aprs_detail.c",
+    "mods/aprs/src/aprs_geo.c",
+    "mods/aprs/src/aprs_icon.c",
+    "mods/aprs/src/aprs_parse.c",
+    "mods/aprs/src/aprs_tab.c",
+    "mods/aprs/src/icon_draw.c",
+    "mods/aprs/src/map_draw.c",
+    "mods/aprs/src/map_view.c",
+    "mods/aprs/src/ui.c",
+    "mods/aprsplus/src/aprs_is.c",
+    "mods/aprsplus/src/aprs_gate.c",
+]
+
+[resources]
+code_bytes = 46080
+ram_bytes = 12288
+
+# no "tx": this module cannot key the radio. "net": TCP through the radio's own WLAN.
+[permissions]
+list = ["net", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+
+[[settings]]
+key = "freq"
+type = "str"
+label = "APRS の周波数（MHz、4 つまで、空白で区切る。例 144.660 431.040）。始めたときにこのどれにもいなければ、最初の周波数に合わせるか聞く"
+default = "144.660"
+max = 40
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '受けたパケットを SD カードの C:\IC-705\APRS\LOG.TXT に 1 行ずつ書く（日時と TNC2 形式。フォルダー IC-705\APRS が要る）'
+default = true
+
+[[settings]]
+key = "mycall"
+type = "str"
+label = "自局のコールサイン（例 JA1ABC、SSID つきなら JA1ABC-7）。この宛先のメッセージをオレンジで知らせる。空なら知らせない"
+default = ""
+max = 9
+
+[[settings]]
+key = "map_kanji"
+type = "bool"
+label = "地図の地名を漢字で出す（切：英語の表記。地図は C:\\IC-705\\APRS\\MAP.BIN、tools/aprsmap で作る）"
+default = true
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "自局の緯度（度。例 35.9724。GPS が測位していないときに使う。空なら使わない）"
+default = ""
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "自局の経度（度。例 138.3588。西経は - を付ける）"
+default = ""
+max = 16
+
+[[settings]]
+key = "igate"
+type = "bool"
+label = "I ゲートを使う：APRS NET のページに [IGATE] を出す（押したときだけ、電波で受けたパケットを APRS-IS へ送る。始めるたびに切。サーバーがパスコードを認めたときだけ）。切：受け取りと表示だけ"
+default = true
+
+[[settings]]
+key = "passcode"
+type = "str"
+label = "APRS-IS のパスコード（数字。持ち主が自分で書く。本体は計算しない。画面にもログにも出さない）。空：受け取りだけ（パスコード -1）"
+default = ""
+max = 6
+
+[[settings]]
+key = "pos_report"
+type = "bool"
+label = "自局の位置（GPS、なければ設定 lat / lon。約 18 m に丸め）を 30 分ごとに APRS-IS へ送る（認められたときだけ。電波には出さない）"
+default = false
+
+[[settings]]
+key = "server"
+type = "str"
+label = "APRS-IS のサーバー（名前か、数字のアドレス）"
+default = "asia.aprs2.net"
+max = 40
+
+[[settings]]
+key = "port"
+type = "int"
+label = "APRS-IS のポート（14580：自分で条件を付けて受け取る口）"
+default = 14580
+min = 1
+max = 65535
+
+[[settings]]
+key = "range_km"
+type = "int"
+label = "まわり何 km の局をサーバーから受け取るか（0：条件を付けない＝何も来ない）。初めの 15 km は、地図をいちばん広くしたときに画面に入る広さ（上下に約 15 km）。位置は 0.01 度（約 1 km）に丸めてサーバーに伝える"
+default = 15
+min = 0
+max = 500

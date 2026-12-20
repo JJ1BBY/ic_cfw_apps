@@ -1,0 +1,11 @@
+# The library's functions as numbered for module files of format 4 (tools/ic705mod/split.py
+# lib_numbers). A module calls them through its own import slots;
+# the loader fills each slot from the library's table ic__lib_exports by number, after it has read
+# the library into heap_a. Append only: a number, once given, never changes and is never reused.
+1 ic_afsk_listen
+2 ic_afsk_recv
+3 ic_afsk_busy
+4 aprs_fcs
+5 ic_afsk_prepare
+6 ic_afsk_restore
+7 ic_afsk_send

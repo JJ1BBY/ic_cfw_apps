@@ -1,0 +1,156 @@
+[module]
+id = "org.ic705cleanroom.aprsmsg"
+name = "APRS MSG（開発中）"
+short = "APRSM"                   # the settings file C:\IC-705\APRSM.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL）と手で送るビーコンに、APRS のメッセージを足したもの。地図は無い（[MAP] の場所が [MSG]）。[MSG] のページで受けたメッセージと送ったメッセージ（届いた／送り中／あきらめた）を見て、[NEW]／[REPLY] でキーボードから 67 文字まで書いて送る。自分あて（設定 mycall）で番号つきのメッセージには ack を返す。送るのも ack も、送信が ON のときだけ、ビーコンと同じ送信の道（チャンネルが空くのを待つ、FM、ボイス送信 T7、止め、見張り）を通る。違う送信どうしは 10 秒あけ、同じメッセージと同じ ack は 30 秒以上あける。1 時間に 30 回まで。始めるたびに送信は切。節。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"                 # EXIT on the pages
+"display.flip" = "on_flip"              # the list only where the radio draws nothing
+
+[depends]
+libraries = ["afsk"]                      # the common AFSK part (AFSK.ICL): demodulator, the sound, T7
+
+[launcher]
+name = "APRS MSG"
+entry = "on_launch"
+stop = "on_stop"
+order = 45
+modes = ["any"]
+
+[build]
+# APRS RX's sources, shared, not copied (IC_CFG_MSG turns on what APRS MSG changes in them:
+# no map, [MSG], the messages through aprs_send.c). Not map_draw.c and map_view.c. Its own:
+# src/aprs_msg.c (the rules, plain C), aprs_kb.c (the keyboard), aprs_msgio.c, msg_ui.c.
+sources = [
+    "mods/aprs/src/aprs.c",
+    "mods/aprs/src/aprs_ax25.c",
+    "mods/aprs/src/aprs_detail.c",
+    "mods/aprs/src/aprs_geo.c",
+    "mods/aprs/src/aprs_icon.c",
+    "mods/aprs/src/aprs_parse.c",
+    "mods/aprs/src/aprs_send.c",
+    "mods/aprs/src/aprs_tab.c",
+    "mods/aprs/src/aprs_tx.c",
+    "mods/aprs/src/icon_draw.c",
+    "mods/aprs/src/ui.c",
+]
+
+[resources]
+code_bytes = 46080
+ram_bytes = 10240
+
+# "tx": a beacon, a message or an acknowledgement through the radio's voice TX (T7), off at
+# every start
+[permissions]
+list = ["tx", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+
+[[settings]]
+key = "freq"
+type = "str"
+label = "APRS の周波数（MHz、4 つまで、空白で区切る。例 144.660 431.040）。始めたときにこのどれにもいなければ、最初の周波数に合わせるか聞く"
+default = "144.660"
+max = 40
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '受けたパケットを SD カードの C:\IC-705\APRS\LOG.TXT に 1 行ずつ書く（日時と TNC2 形式。フォルダー IC-705\APRS が要る）'
+default = true
+
+[[settings]]
+key = "mycall"
+type = "str"
+label = "自局のコールサイン（例 JA1ABC、SSID つきなら JA1ABC-7）。この宛先のメッセージをオレンジで知らせる。空なら知らせない"
+default = ""
+max = 9
+
+[[settings]]
+key = "map_kanji"
+type = "bool"
+label = "地図の地名を漢字で出す（切：英語の表記。地図は C:\\IC-705\\APRS\\MAP.BIN、tools/aprsmap で作る）"
+default = true
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "自局の緯度（度。例 35.9724。GPS が測位していないときに使う。空なら使わない）"
+default = ""
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "自局の経度（度。例 138.3588。西経は - を付ける）"
+default = ""
+max = 16
+
+[[settings]]
+key = "tx_path"
+type = "str"
+label = "ビーコンの経路（デジピーターの呼び名、空白で区切る。31 字まで：WIDE1-1 の形なら 4 つ。空なら直接だけ）"
+default = "WIDE1-1 WIDE2-1"
+max = 31
+
+[[settings]]
+key = "tx_symbol"
+type = "enum"
+label = "ビーコンの記号（APRS の記号の表 / の、CAR 車 />、HOUSE 家 /-、PERSON 人 /[、BICYCLE 自転車 /b、MOTORCYCLE バイク /<、TRUCK トラック /k、CAMP キャンプ /;、JEEP ジープ /j）"
+default = "CAR"
+choices = { CAR = "CAR", HOUSE = "HOUSE", PERSON = "PERSON", BICYCLE = "BICYCLE", MOTORCYCLE = "MOTORCYCLE", TRUCK = "TRUCK", CAMP = "CAMP", JEEP = "JEEP" }
+
+[[settings]]
+key = "tx_comment"
+type = "str"
+label = "ビーコンのコメント（英大文字、数字、空白と / . + -、31 字まで：設定の文字の長さの上限）"
+default = ""
+max = 31
+
+[[settings]]
+key = "tx_ambiguity"
+type = "int"
+label = "位置のぼかし（0：なし、1：約 0.18 km、2：約 1.8 km、3：約 18 km、4：約 110 km。分の桁を右から空白にする）"
+default = 0
+min = 0
+max = 4
+
+[[settings]]
+key = "tx_delay"
+type = "int"
+label = "送り始めの待ち（ms。送信に切り替わってから中身の前にフラグを送る時間）"
+default = 300
+min = 100
+max = 1000
+
+[[settings]]
+key = "tx_level"
+type = "int"
+label = "ビーコンの音の大きさ（%。変調の深さは本体の TX LEVEL とこれで決まる）"
+default = 40
+min = 1
+max = 100
+
+[[settings]]
+key = "tx_space"
+type = "int"
+label = "2200 Hz の強さ（1200 Hz に対して、0.1 dB 単位。-60〜60）"
+default = 0
+min = -60
+max = 60
+
+
+[[settings]]
+key = "msg"
+type = "bool"
+label = "メッセージを送る（切：受けて見るだけ。送らず、ack も返さない）"
+default = true

@@ -1,0 +1,25 @@
+[module]
+id = "org.ic705cleanroom.gps-reader"
+name = "GPS の位置を読む（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "ui.tick ごとに ic_gps_fix() で本体の GPS の位置を読み、RAM（last）に置くだけ。目に見える変化はない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 1024
+ram_bytes = 64
+
+[permissions]
+list = ["gps.read"]
+
+[[tests]]
+name = "位置が読める（エミュレーターの GPS は既定で北緯 0 度・東経 0 度、測位あり）"
+steps = [ { wait_ms = 3000 }, { expect_ram = { symbol = "fixes", op = ">", value = 0 } } ]

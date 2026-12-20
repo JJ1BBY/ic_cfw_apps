@@ -1,0 +1,141 @@
+[module]
+id = "org.ic705cleanroom.aprs"
+name = "APRS RX（開発中）"
+short = "APRS"                    # the settings file C:\IC-705\APRS.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "FM で受けた音から APRS（1200 bps、AFSK、AX.25）のパケットを取り出し、画面の下の 120 px に受けた局の一覧（新しい順：時刻、局、距離と方角、コメントの頭）を出す。[DETAIL] で位置・グリッド・速さ・コメント全文・生のパケット。自分あてのメッセージ（設定 mycall）はオレンジで知らせる。受けたパケットは C:\\IC-705\\APRS\\LOG.TXT に 1 行ずつ書く（フォルダーが要る）。送信：自局の位置のビーコン（ボイス送信 T7 の音を差し替える。始めるたびに送信は切。）。始めたとき設定 freq の周波数にいなければ「TUNE 144.660 MHz FM?」と聞き、YES のときだけ周波数と FM（FIL1）を CI-V と同じ道で合わせる。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"                 # EXIT on DETAIL and the question
+"display.flip" = "on_flip"              # the list only where the radio draws nothing
+
+# QUICK held (or FUNCTION page 2): starts and stops it. Any mode: it asks to tune.
+[depends]
+libraries = ["afsk"]                      # the common AFSK part (AFSK.ICL): demodulator, the sound, T7
+
+[launcher]
+name = "APRS RX"
+entry = "on_launch"
+stop = "on_stop"
+order = 42
+modes = ["any"]
+
+[resources]
+code_bytes = 40960
+ram_bytes = 10240
+
+# "tx": a beacon through the radio's voice TX (T7), off at every start.
+# "radio.tune": the frequency and FM after YES, and FM (FIL1) just before a beacon
+[permissions]
+list = ["tx", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+
+[[settings]]
+key = "freq"
+type = "str"
+label = "APRS の周波数（MHz、4 つまで、空白で区切る。例 144.660 431.040）。始めたときにこのどれにもいなければ、最初の周波数に合わせるか聞く"
+default = "144.660"
+max = 40
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '受けたパケットを SD カードの C:\IC-705\APRS\LOG.TXT に 1 行ずつ書く（日時と TNC2 形式。フォルダー IC-705\APRS が要る）'
+default = true
+
+[[settings]]
+key = "mycall"
+type = "str"
+label = "自局のコールサイン（例 JA1ABC、SSID つきなら JA1ABC-7）。この宛先のメッセージをオレンジで知らせる。空なら知らせない"
+default = ""
+max = 9
+
+[[settings]]
+key = "map_kanji"
+type = "bool"
+label = "地図の地名を漢字で出す（切：英語の表記。地図は C:\\IC-705\\APRS\\MAP.BIN、tools/aprsmap で作る）"
+default = true
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "自局の緯度（度。例 35.9724。GPS が測位していないときに使う。空なら使わない）"
+default = ""
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "自局の経度（度。例 138.3588。西経は - を付ける）"
+default = ""
+max = 16
+
+[[settings]]
+key = "tx_path"
+type = "str"
+label = "ビーコンの経路（デジピーターの呼び名、空白で区切る。31 字まで：WIDE1-1 の形なら 4 つ。空なら直接だけ）"
+default = "WIDE1-1 WIDE2-1"
+max = 31
+
+[[settings]]
+key = "tx_symbol"
+type = "enum"
+label = "ビーコンの記号（APRS の記号の表 / の、CAR 車 />、HOUSE 家 /-、PERSON 人 /[、BICYCLE 自転車 /b、MOTORCYCLE バイク /<、TRUCK トラック /k、CAMP キャンプ /;、JEEP ジープ /j）"
+default = "CAR"
+choices = { CAR = "CAR", HOUSE = "HOUSE", PERSON = "PERSON", BICYCLE = "BICYCLE", MOTORCYCLE = "MOTORCYCLE", TRUCK = "TRUCK", CAMP = "CAMP", JEEP = "JEEP" }
+
+[[settings]]
+key = "tx_comment"
+type = "str"
+label = "ビーコンのコメント（英大文字、数字、空白と / . + -、31 字まで：設定の文字の長さの上限）"
+default = ""
+max = 31
+
+[[settings]]
+key = "tx_ambiguity"
+type = "int"
+label = "位置のぼかし（0：なし、1：約 0.18 km、2：約 1.8 km、3：約 18 km、4：約 110 km。分の桁を右から空白にする）"
+default = 0
+min = 0
+max = 4
+
+[[settings]]
+key = "tx_delay"
+type = "int"
+label = "送り始めの待ち（ms。送信に切り替わってから中身の前にフラグを送る時間）"
+default = 300
+min = 100
+max = 1000
+
+[[settings]]
+key = "tx_level"
+type = "int"
+label = "ビーコンの音の大きさ（%。変調の深さは本体の TX LEVEL とこれで決まる）"
+default = 40
+min = 1
+max = 100
+
+[[settings]]
+key = "tx_space"
+type = "int"
+label = "2200 Hz の強さ（1200 Hz に対して、0.1 dB 単位。-60〜60）"
+default = 0
+min = -60
+max = 60
+
+[[tests]]
+name = "読み込まれると準備をし、始めるまでは何もしない"
+steps = [
+  { wait_ms = 1500 },
+  { expect_log = "aprs.ready" },
+  { expect_ram = { symbol = "aprs_on", op = "==", value = 0 } },
+  { expect_ram = { symbol = "aprs_frames", op = "==", value = 0 } },
+]

@@ -1,0 +1,297 @@
+[module]
+models = ["ic705", "ic7300"]   # a file for each ([build] one_file = false)
+id = "org.ic705cleanroom.ft8"
+name = "FT8（開発中）"
+short = "FT8"
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "受信の音から FT8 を復号し、画面の下の帯（GR3 の重ね合わせ）とログに出す。試験の送信（tx_test、既定は切）は、ボイス送信のメモリーを使って自由文 IC705 TX TEST を送る。送信の周波数には触れない。コールサイン・グリッド・世界時との差・送信の音の周波数・送り直しの回数・送信の回数の上限・ログ・プリセット・始めのモードは、本体の板の [SET] でも変えられる（SD カードの IC-705 フォルダーの FT8.SET に保存し、ここの値より優先）。SD カードに IC-705\\FT8\\CTY.BIN（tools/ft8cty/make.py が cty.dat から作る）があれば、CQ の行の右に国名を出す。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"audio.tx" = "on_tx"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"
+"ui.tick" = "on_tick"
+"display.flip" = "on_flip"
+"preset.record" = "on_preset"
+"picture.guard" = "on_picture_guard"
+
+# The common entry point (QUICK held): FT8
+# starts and stops here as with the [FT8] button in the mode list, which is
+# kept (it works from any mode, as the preset it loads sets USB). In the
+# launcher FT8 is offered in LSB/USB only; in the other modes it is dotted.
+[launcher]
+name = "FT8 / FT4"
+entry = "on_launch"
+stop = "on_stop"                 # SD builds: before FT8 is taken out of RAM
+order = 10
+modes = ["SSB"]
+
+[build]
+# the IC-705's file stays as it was (vfpv3); the IC-7300 gets its own
+one_file = false
+# ft8_lib (MIT, KISS FFT BSD-3-Clause), approved by the user on 2026-11-28
+sources = ["third_party/ft8_lib/ft8/*.c", "third_party/ft8_lib/common/monitor.c",
+           "third_party/ft8_lib/fft/kiss_fft.c", "third_party/ft8_lib/fft/kiss_fftr.c"]
+include = ["third_party/ft8_lib"]
+
+[resources]
+code_bytes = 70000
+ram_bytes = 32768
+
+[permissions]
+list = ["audio.read", "thread", "heap", "fpu", "libc", "log", "ui.draw", "time.read", "tx", "sd", "ui.input", "radio.read", "heap.firmware", "settings"]
+optional = ["radio.preset", "borrow.picture"]   # borrow.picture the IC-705 only; presets on both
+
+[[settings]]
+key = "time_osr"
+build_only = true
+type = "int"
+label = "時間の重ね（ウォーターフォール）"
+default = 1
+min = 1
+max = 2
+
+[[settings]]
+key = "band_rows"
+build_only = true
+type = "int"
+label = "帯に出す復号の行の数（6：無線機の画面の下の空いたところだけ。7〜12：上へ広げる。広げたぶん、無線機のメーターや周波数の表示が隠れる）"
+default = 6
+min = 6
+max = 12
+
+[[settings]]
+key = "diag"
+build_only = true
+type = "bool"
+label = "診断の記録（ワーカーの動きを SD カードの C:\\IC-705\\FT8DIAG.TXT に書く。実機で復号しないときの調べ用）"
+default = false
+
+[[settings]]
+key = "tx_test"
+build_only = true
+type = "bool"
+label = "試験の送信（秒 0 と 30 の区切りで IC705 TX TEST を送る）"
+default = false
+
+[[settings]]
+key = "tx_channel"
+build_only = true
+type = "int"
+label = "送信に使うボイスメモリー（T1〜T8。ファームのボイス送信の仕組みを借りる。ファイルが無ければ無音の 14.5 秒を作る。既にある録音は消さない）"
+default = 8
+min = 1
+max = 8
+
+[[settings]]
+key = "tx_hz"
+type = "int"
+label = "送信の音の周波数（最低のトーン、Hz）"
+default = 1500
+min = 300
+max = 2500
+
+[[settings]]
+key = "qso"
+build_only = true
+type = "bool"
+label = "交信の自動の流れ（CQ を出し、返信した局とレポート・RR73 を交わす）"
+default = false
+
+[[settings]]
+key = "mycall"
+type = "str"
+label = "自局のコールサイン"
+default = ""
+max = 11
+
+[[settings]]
+key = "mygrid"
+type = "str"
+label = "自局のグリッド（4 文字。GPS から自動にするのは後の課題）"
+default = ""
+max = 4
+
+[[settings]]
+key = "retries"
+type = "int"
+label = "同じ文を送り直す回数の上限"
+default = 3
+min = 1
+max = 5
+
+[[settings]]
+key = "max_tx"
+type = "int"
+label = "続けて送信する回数の上限（止め忘れ防止）"
+default = 20
+min = 1
+max = 99
+
+[[settings]]
+key = "utc_offset"
+type = "int"
+label = "本体の時計と世界時の差（時間、日本は 9）。ログの時刻を世界時にするため"
+default = 9
+min = -12
+max = 14
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '交信を SD カードの C:\IC-705\FT8LOG.ADI（ADIF）に書く'
+default = true
+
+[[settings]]
+key = "mode"
+type = "enum"
+label = "起動したときのモード（板の [FT8]/[FT4] でいつでも切り替えられる）"
+default = "FT8"
+choices = { FT8 = "FT8", FT4 = "FT4" }
+
+[[settings]]
+key = "auto_mode"
+type = "bool"
+label = '周波数の一覧（SD カードの C:\IC-705\FT8FREQ.TXT）の周波数に合わせたとき、その行の方式（FT8／FT4）に自動で切り替える。一覧は無ければ既定のものを書く。周波数そのものは変えない'
+default = true
+
+[[settings]]
+key = "preset"
+type = "int"
+label = "FT8 を始めるときに読み込むプリセット（MENU > PRESET の番号。0 = 読み込まない）"
+default = 2
+min = 0
+max = 5
+
+# エミュレーターでの試験（ハーネスの「検査」で流れる）
+
+[[tests]]
+name = "モードの一覧の FT8 で始まり、プリセット 2 が読み込まれ、もう一度で止まる"
+steps = [
+  { wait_ms = 1000 },
+  { expect_ram = { symbol = "launched", op = "==", value = 0 } },
+  { touch = [60, 20] }, { wait_ms = 800 },
+  { screenshot = "ft8_mode_list" },
+  { touch = [430, 187] }, { wait_ms = 1200 },
+  { expect_ram = { symbol = "launched", op = "==", value = 1 } },
+  { expect_log = "ft8.preset_load=00000000" },
+  { expect_log = "ft8.preset_usb" },
+  { screenshot = "ft8_started" },
+  { touch = [60, 20] }, { wait_ms = 800 },
+  { touch = [430, 187] }, { wait_ms = 1200 },
+  { expect_ram = { symbol = "launched", op = "==", value = 0 } },
+  { expect_log = "ft8.preset_back=00000000" },              # the settings from before FT8 are back
+  { screenshot = "ft8_stopped" },
+]
+[[tests]]
+name = "受信した CQ を復号してログに出す"
+# 電源投入の直後は時計が 0 で、数秒後に GPS で合う（区切りはその後の 0/15/30/45 秒）
+steps = [
+  { wait_ms = 1000 },
+  { touch = [60, 20] }, { wait_ms = 800 },          # the mode list (tap the mode at the top left)
+  { touch = [430, 187] }, { wait_ms = 1200 },       # [FT8] in its empty place: start
+  { expect_log = "ft8.started" },
+  { wait_change = "slot_seq", timeout_ms = 40000 },
+  { audio_ft8 = [["CQ JA1ABC PM95", 1200, 0.3]], lead_ms = 500 },
+  { wait_change = "slot_seq", timeout_ms = 20000 },
+  { wait_ms = 3000 },
+  { expect_log = "CQ JA1ABC PM95" },
+  { screenshot = "ft8_band" },
+]
+
+[[tests]]
+name = "帯の長押しで板が開き、EXIT で閉じる"
+steps = [
+  { wait_ms = 1000 },
+  { touch = [60, 20] }, { wait_ms = 800 },
+  { touch = [430, 187] }, { wait_ms = 1200 },
+  { touch = [240, 190], ms = 1200 },
+  { wait_ms = 300 },
+  { expect_ram = { symbol = "panel", op = "==", value = 1 } },
+  { screenshot = "ft8_panel" },
+  { press = "EXIT" },
+  { wait_ms = 300 },
+  { expect_ram = { symbol = "panel", op = "==", value = 0 } },
+]
+
+[[tests]]
+name = "板の [SET] で設定の頁を開き、キーボードでコールサインを変えて保存する"
+steps = [
+  { wait_ms = 1000 },
+  { touch = [60, 20] }, { wait_ms = 800 },
+  { touch = [430, 187] }, { wait_ms = 1200 },
+  { touch = [240, 190], ms = 1200 }, { wait_ms = 300 },     # the panel
+  { touch = [430, 250] }, { wait_ms = 400 },                # [SET]
+  { expect_ram = { symbol = "page", op = "==", value = 1 } },
+  { screenshot = "ft8_settings" },
+  { touch = [300, 30] }, { wait_ms = 400 },                 # MY CALL: the keyboard
+  { expect_ram = { symbol = "page", op = "==", value = 2 } },
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },   # DEL x 12
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },
+  { touch = [346, 202] }, { wait_ms = 150 }, { touch = [346, 202] }, { wait_ms = 150 },
+  { touch = [302, 162] }, { wait_ms = 150 },                # J
+  { touch = [26, 162] }, { wait_ms = 150 },                 # A
+  { touch = [26, 82] }, { wait_ms = 150 },                  # 1
+  { touch = [72, 202] }, { wait_ms = 150 },                 # X
+  { touch = [256, 122] }, { wait_ms = 150 },                # Y
+  { touch = [26, 202] }, { wait_ms = 300 },                 # Z
+  { screenshot = "ft8_keyboard" },
+  { touch = [400, 250] }, { wait_ms = 400 },                # [OK]
+  { expect_ram = { symbol = "page", op = "==", value = 1 } },
+  { touch = [240, 250] }, { wait_ms = 2000 },               # [SAVE]
+  # the check boots without an SD card: the file cannot be written here
+  # (written and read back: tests/test_ft8_cfg.py and the emulator with a card);
+  # the new call is in use ("JA1X" = 0x5831414A)
+  { expect_log = "ft8.cfg_saved=" },
+  { expect_ram = { symbol = "ft8_cfg", op = "==", value = 0x5831414A } },
+  { expect_ram = { symbol = "page", op = "==", value = 0 } },
+]
+
+[[tests]]
+name = "QUICK の長押しの一覧から FT8 を始め、もう一度選ぶと止まる（モード USB）"
+steps = [
+  { wait_ms = 1000 },
+  { expect_ram = { symbol = "launched", op = "==", value = 0 } },
+  { press = "QUICK", ms = 1400 }, { wait_ms = 600 },
+  { expect_log = "launcher.open" },
+  { screenshot = "launcher_list" },
+  { touch = [240, 37] }, { wait_ms = 1500 },               # FT8 / FT4 (the first row)
+  { expect_ram = { symbol = "launched", op = "==", value = 1 } },
+  { expect_log = "ft8.preset_usb" },
+  { screenshot = "launcher_started" },
+  { wait_ms = 400 },                                        # (no QUICK menu of the radio's under the list any more)
+  { press = "QUICK", ms = 1400 }, { wait_ms = 600 },
+  { touch = [240, 37] }, { wait_ms = 1500 },
+  { expect_ram = { symbol = "launched", op = "==", value = 0 } },
+  { expect_log = "ft8.preset_back=" },
+]
+
+[[tests]]
+name = "FUNCTION の 2 ページ目の [MODULE LIST] から FT8 を始め、EXIT で一覧だけが閉じ、もう一度選ぶと止まる"
+steps = [
+  { wait_ms = 1000 },
+  { press = "FUNCTION" }, { wait_ms = 800 },
+  { touch = [270, 245] }, { wait_ms = 800 },                 # page 2
+  { screenshot = "function_page2" },
+  { touch = [430, 175] }, { wait_ms = 800 },                 # [MODULE LIST], the bottom-right slot
+  { expect_log = "launcher.function" },
+  { touch = [240, 37] }, { wait_ms = 1500 },
+  { expect_ram = { symbol = "launched", op = "==", value = 1 } },
+  { touch = [430, 175] }, { wait_ms = 800 },                 # still on FUNCTION page 2: the list again
+  { press = "EXIT" }, { wait_ms = 600 },                     # closes the list only
+  { screenshot = "function_after_exit" },
+  { touch = [430, 175] }, { wait_ms = 800 },
+  { touch = [240, 37] }, { wait_ms = 1500 },
+  { expect_ram = { symbol = "launched", op = "==", value = 0 } },
+  { expect_log = "ft8.preset_back=" },
+]

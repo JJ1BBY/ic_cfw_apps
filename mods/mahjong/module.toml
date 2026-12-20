@@ -1,0 +1,130 @@
+[module]
+models = ["ic705", "ic7300"]   # one file for both: the IC-7300 has no DV, so dv.read is optional
+                                 # there the table is FM only (ic_has)
+id = "org.ic705cleanroom.mahjong"
+name = "MAHJONG（4 人麻雀、開発中）"
+short = "MAHJONG"                 # the settings file C:\IC-705\MAHJONG.SET
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "4 人のリーチ麻雀（自分と CPU 3 人）。全画面の色の層に卓を描く。MULTI を回して牌を選び、押すか牌を触って打つ。鳴き・ロンは箱で聞く。牌の絵は SD の C:\\IC-705\\MJTILES.BIN（tools/mahjong/tiles.py が作る。無ければ文字の牌）。途中の対局は C:\\IC-705\\MJSAVE.BIN、上位 10 位は C:\\IC-705\\MJHISC.BIN。EXIT で対局を保存して閉じる。DV TABLE（DV モードの 4 人打ちと観戦）は、卓の行を本体の DV のスローデータで送る（共通の送信の口 IC_TX_DV、本体の「DV データ送信」がオートのとき。章）。周波数とモードは変えない。音は使わない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[depends]
+libraries = ["afsk"]                      # the FM path; AFSK.ICL into heap_a
+
+[hooks]
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"
+"dv.slowdata" = "on_dv_slowdata"          # D-STAR slow data received (resident part)
+
+[launcher]
+name = "MAHJONG"
+entry = "on_launch"
+stop = "on_stop"
+order = 70
+modes = ["any"]
+
+[resources]
+code_bytes = 57088
+ram_bytes = 16384
+# the variables outside the module area: with the table over the air the
+# module does not fit otherwise
+variables = "heap"
+
+[permissions]
+list = ["thread", "heap", "log", "ui.draw", "ui.input", "sd", "settings", "time.read", "tx", "radio.read", "afsk"]
+optional = ["dv.read"]                    # the IC-705 only; its hook dv.slowdata goes with it
+
+# the rules screen (RULES) changes these and saves them; a new game takes them
+[[settings]]
+key = "kuitan"
+type = "bool"
+label = "喰いタン（KUITAN）"
+default = true
+
+[[settings]]
+key = "aka"
+type = "bool"
+label = "赤ドラ 3 枚（AKA DORA）"
+default = false
+
+[[settings]]
+key = "atozuke"
+type = "bool"
+label = "後付けあり（ATOZUKE）。切なら完全先付け"
+default = false
+
+[[settings]]
+key = "atamahane"
+type = "bool"
+label = "頭ハネ（ATAMAHANE）。切なら全員和了"
+default = true
+
+[[settings]]
+key = "kiriage"
+type = "bool"
+label = "切り上げ満貫（KIRIAGE MANGAN）"
+default = false
+
+[[settings]]
+key = "tobi"
+type = "bool"
+label = "0 点未満で終了（TOBI）"
+default = true
+
+[[settings]]
+key = "hanchan"
+type = "bool"
+label = "半荘（HANCHAN）。切なら東風戦"
+default = true
+
+[[settings]]
+key = "uma"
+type = "bool"
+label = "ウマ 10-20（UMA 10-20）"
+default = true
+
+[[settings]]
+key = "half"
+type = "bool"
+label = "半分の画面（HALF）。周波数とメーターを見ながら打てる。対局の画面の上の帯を触ると切り替わり、最後の形を覚える"
+default = false
+
+[[tests]]
+name = "読み込まれると準備をし、始めるまでは何もしない"
+steps = [
+  { wait_ms = 1500 },
+  { expect_log = "mj.ready" },
+  { expect_ram = { symbol = "mj_ui_on", op = "==", value = 0 } },
+]
+
+# the table over the air (DV TABLE): sends through IC_TX_DV
+[[settings]]
+key = "call"
+type = "str"
+label = "卓の呼出符号（本体の MY が空のときだけ使う。英数字 8 字まで）"
+default = ""
+max = 8
+
+[[settings]]
+key = "fm"
+type = "bool"
+label = "卓の通り道を FM（1200 bps の AFSK、ボイス送信のメモリー T6）にする。切なら DV（IC-705 だけ。IC-7300 は DV がないので、いつも FM）"
+default = false
+
+[[settings]]
+key = "dvhands"
+type = "bool"
+label = "卓を立てるとき：観戦の局に全員の手牌も見せる（局開始に山の種を載せる）。切なら捨て牌と鳴きだけ"
+default = true   # the owner, 2026-12-18
+
+[[settings]]
+key = "dvcallers"
+type = "bool"
+label = "卓を立てるとき：鳴ける局だけが応答する（送信が減る。応答した局は鳴ける形と分かる）。切なら全局が応答"
+default = true   # the owner, 2026-12-18

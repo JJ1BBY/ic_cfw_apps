@@ -1,0 +1,45 @@
+[module]
+id = "org.ic705cleanroom.key-logger"
+name = "キーの記録（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "押されたキーのコードをログ（ic_log）に残す。ファームのキーの動作は変えない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+"key.event" = "on_key"
+
+[resources]
+code_bytes = 512
+ram_bytes = 16
+
+[permissions]
+list = ["ui.input", "log", "time.read"]
+
+[[settings]]
+key = "max_lines"
+type = "int"
+label = "記録する最大の行数"
+default = 16
+min = 1
+max = 100
+
+[[settings]]
+key = "with_time"
+type = "bool"
+label = "時刻（ui.tick の回数）も記録する"
+default = true
+
+[[tests]]
+name = "MENU のキーが記録される"
+steps = [
+  { wait_ms = 500 },
+  { press = "MENU" }, { wait_ms = 500 },
+  { expect_log = "key=00000005" },
+  { press = "EXIT" },
+]

@@ -1,0 +1,24 @@
+[module]
+id = "org.ic705cleanroom.cw-only"
+name = "CW のときだけ使える見本"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "QUICK の長押しの一覧に CW ONLY として出る。CW と CW-R のときだけ選べる（ほかのモードでは網かけ）。選ぶとログに出すだけ。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[launcher]
+name = "CW ONLY"
+entry = "on_launch"
+order = 20
+modes = ["CWALL"]
+
+[resources]
+code_bytes = 512
+ram_bytes = 16
+
+[permissions]
+list = ["log"]

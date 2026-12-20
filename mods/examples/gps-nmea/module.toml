@@ -1,0 +1,25 @@
+[module]
+id = "org.ic705cleanroom.gps-nmea"
+name = "GPS の文を読む（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "フック gps.nmea で GPS の文を受け、行につなぎ、チェックサムを確かめ、RMC の速さ（ノット）と向き（度）を RAM に置くだけ。目に見える変化はない。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"gps.nmea" = "on_nmea"
+
+[resources]
+code_bytes = 2048
+ram_bytes = 256
+
+[permissions]
+list = ["gps.read"]
+
+[[tests]]
+name = "文が届く（エミュレーターの GPS は 1 秒ごとに RMC などを送る）"
+steps = [ { wait_ms = 4000 }, { expect_ram = { symbol = "sentences", op = ">", value = 0 } } ]

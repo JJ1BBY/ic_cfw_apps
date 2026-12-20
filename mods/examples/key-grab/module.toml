@@ -1,0 +1,22 @@
+[module]
+id = "org.ic705cleanroom.key-grab"
+name = "キーの横取り（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "MULTI を押すと横取りを始め、そのあとのキーとタッチをファームに渡さずログに出す。EXIT で終わる。key.filter、touch.event と ic_input_grab の見本。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"key.filter" = "on_key"
+"touch.event" = "on_touch"
+
+[resources]
+code_bytes = 1024
+ram_bytes = 32
+
+[permissions]
+list = ["ui.input", "log"]

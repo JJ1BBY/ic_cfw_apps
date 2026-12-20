@@ -1,0 +1,288 @@
+[module]
+id = "org.ic705cleanroom.aprsplus"
+name = "APRS PLUS（開発中）"
+short = "APRSP"                   # the settings file C:\IC-705\APRSP.SET
+version = "0.0.1"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "FM で受けた音から APRS（1200 bps、AFSK、AX.25）のパケットを取り出し、画面の下の 120 px に受けた局の一覧（新しい順：時刻、局、距離と方角、コメントの頭）を出す。[DETAIL] で位置・グリッド・速さ・コメント全文・生のパケット。自分あてのメッセージ（設定 mycall）はオレンジで知らせる。受けたパケットは C:\\IC-705\\APRS\\LOG.TXT に 1 行ずつ書く（フォルダーが要る）。送信：自局の位置のビーコン（ボイス送信 T7 の音を差し替える。始めるたびに送信は切。）。始めたとき設定 freq の周波数にいなければ「TUNE 144.660 MHz FM?」と聞き、YES のときだけ周波数と FM（FIL1）を CI-V と同じ道で合わせる。APRS PLUS は APRS RX と同じソースに、ひとりでに送るビーコン（設定 beacon の間隔、画面の [AUTO] で入れる。始めるたびに切）を足したもの。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"audio.rx" = "on_audio"
+"ui.tick" = "on_tick"
+"touch.event" = "on_touch"
+"key.filter" = "on_key"                 # EXIT on DETAIL and the question
+"display.flip" = "on_flip"              # the list only where the radio draws nothing
+"gps.nmea" = "on_nmea"                  # APRS PLUS: the receiver's speed and course (src/aprs_gpsrx.c)
+
+# QUICK held (or FUNCTION page 2): starts and stops it. Any mode: it asks to tune.
+[depends]
+libraries = ["afsk"]                      # the common AFSK part (AFSK.ICL): demodulator, the sound, T7
+
+[launcher]
+name = "APRS PLUS"
+entry = "on_launch"
+stop = "on_stop"
+order = 43
+modes = ["any"]
+
+[build]
+# APRS RX's sources, shared, not copied (the harness compiles them as this module's own, with
+# this module's settings header: IC_CFG_BEACON turns on what APRS PLUS adds to them). Its own
+# sources are in src/ (aprs_auto.c).
+sources = [
+    "mods/aprs/src/aprs.c",
+    "mods/aprs/src/aprs_ax25.c",
+    "mods/aprs/src/aprs_detail.c",
+    "mods/aprs/src/aprs_geo.c",
+    "mods/aprs/src/aprs_icon.c",
+    "mods/aprs/src/aprs_parse.c",
+    "mods/aprs/src/aprs_send.c",
+    "mods/aprs/src/aprs_tab.c",
+    "mods/aprs/src/aprs_tx.c",
+    "mods/aprs/src/icon_draw.c",
+    "mods/aprs/src/map_draw.c",
+    "mods/aprs/src/map_view.c",
+    "mods/aprs/src/ui.c",
+    "mods/aprsigate/src/aprs_net.c",    # the network thread (APRS-IS, the IGate): IC_CFG_IGATE
+    "mods/aprsmsg/src/aprs_msg.c",      # messages (as APRS MSG: mods/aprsmsg): IC_CFG_MSG
+    "mods/aprsmsg/src/aprs_kb.c",
+    "mods/aprsmsg/src/aprs_msgio.c",
+    "mods/aprsmsg/src/msg_ui.c",
+]
+
+[resources]
+variables = "heap"                  # the variables outside the module area, at the top of heap_a (SDK 0.2)
+code_bytes = 61440
+ram_bytes = 12288
+
+# "tx": a beacon through the radio's voice TX (T7), off at every start.
+# "radio.tune": the frequency and FM after YES, and FM (FIL1) just before a beacon
+[permissions]
+list = ["tx", "afsk", "net", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+
+[[settings]]
+key = "freq"
+type = "str"
+label = "APRS の周波数（MHz、4 つまで、空白で区切る。例 144.660 431.040）。始めたときにこのどれにもいなければ、最初の周波数に合わせるか聞く"
+default = "144.660"
+max = 40
+
+[[settings]]
+key = "log"
+type = "bool"
+label = '受けたパケットを SD カードの C:\IC-705\APRS\LOG.TXT に 1 行ずつ書く（日時と TNC2 形式。フォルダー IC-705\APRS が要る）'
+default = true
+
+[[settings]]
+key = "mycall"
+type = "str"
+label = "自局のコールサイン（例 JA1ABC、SSID つきなら JA1ABC-7）。この宛先のメッセージをオレンジで知らせる。空なら知らせない"
+default = ""
+max = 9
+
+[[settings]]
+key = "map_kanji"
+type = "bool"
+label = "地図の地名を漢字で出す（切：英語の表記。地図は C:\\IC-705\\APRS\\MAP.BIN、tools/aprsmap で作る）"
+default = true
+
+[[settings]]
+key = "lat"
+type = "str"
+label = "自局の緯度（度。例 35.9724。GPS が測位していないときに使う。空なら使わない）"
+default = ""
+max = 16
+
+[[settings]]
+key = "lon"
+type = "str"
+label = "自局の経度（度。例 138.3588。西経は - を付ける）"
+default = ""
+max = 16
+
+[[settings]]
+key = "tx_path"
+type = "str"
+label = "ビーコンの経路（デジピーターの呼び名、空白で区切る。31 字まで：WIDE1-1 の形なら 4 つ。空なら直接だけ）"
+default = "WIDE1-1 WIDE2-1"
+max = 31
+
+[[settings]]
+key = "tx_symbol"
+type = "enum"
+label = "ビーコンの記号（APRS の記号の表 / の、CAR 車 />、HOUSE 家 /-、PERSON 人 /[、BICYCLE 自転車 /b、MOTORCYCLE バイク /<、TRUCK トラック /k、CAMP キャンプ /;、JEEP ジープ /j）"
+default = "CAR"
+choices = { CAR = "CAR", HOUSE = "HOUSE", PERSON = "PERSON", BICYCLE = "BICYCLE", MOTORCYCLE = "MOTORCYCLE", TRUCK = "TRUCK", CAMP = "CAMP", JEEP = "JEEP" }
+
+[[settings]]
+key = "tx_comment"
+type = "str"
+label = "ビーコンのコメント（英大文字、数字、空白と / . + -、31 字まで：設定の文字の長さの上限）"
+default = ""
+max = 31
+
+[[settings]]
+key = "tx_ambiguity"
+type = "int"
+label = "位置のぼかし（0：なし、1：約 0.18 km、2：約 1.8 km、3：約 18 km、4：約 110 km。分の桁を右から空白にする）"
+default = 0
+min = 0
+max = 4
+
+[[settings]]
+key = "tx_delay"
+type = "int"
+label = "送り始めの待ち（ms。送信に切り替わってから中身の前にフラグを送る時間）"
+default = 300
+min = 100
+max = 1000
+
+[[settings]]
+key = "tx_level"
+type = "int"
+label = "ビーコンの音の大きさ（%。変調の深さは本体の TX LEVEL とこれで決まる）"
+default = 40
+min = 1
+max = 100
+
+[[settings]]
+key = "tx_space"
+type = "int"
+label = "2200 Hz の強さ（1200 Hz に対して、0.1 dB 単位。-60〜60）"
+default = 0
+min = -60
+max = 60
+
+[[settings]]
+key = "beacon_mode"
+type = "enum"
+label = "ひとりでに送るビーコンの決め方。FIXED：決まった間隔（beacon）。SMART：速さと曲がり（SmartBeaconing、sb_ の設定）。どちらも画面の [AUTO] を入れたときだけ"
+default = "FIXED"
+choices = { FIXED = "FIXED", SMART = "SMART" }
+
+[[settings]]
+key = "sb_slow"
+type = "int"
+label = "SMART：これより遅いと止まっているとみなす速さ（km/h、Low Speed）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 5
+min = 2
+max = 30
+
+[[settings]]
+key = "sb_fast"
+type = "int"
+label = "SMART：これより速いと間隔がいちばん短くなる速さ（km/h、High Speed）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 70
+min = 2
+max = 90
+
+[[settings]]
+key = "sb_slow_rate"
+type = "int"
+label = "SMART：止まっているとき（位置を手で入れているときも）の間隔（分、Slow Rate）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 30
+min = 1
+max = 100
+
+[[settings]]
+key = "sb_fast_rate"
+type = "int"
+label = "SMART：速いときの間隔（秒、Fast Rate）。Kenwood は 10 から、ここは 1 分に 1 回の上限があるので 60 から。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 120
+min = 60
+max = 180
+
+[[settings]]
+key = "sb_angle"
+type = "int"
+label = "SMART：曲がったとみなす向きの変わり方のいちばん小さい値（度、Turn Angle）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 28
+min = 5
+max = 90
+
+[[settings]]
+key = "sb_slope"
+type = "int"
+label = "SMART：遅いときに足す曲がりの角度（度 × km/h、Turn Slope。この値 ÷ 速さを足す。Kenwood の 26 は 10 度 × 速さの単位なので 260）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 260
+min = 10
+max = 2550
+
+[[settings]]
+key = "sb_turn_time"
+type = "int"
+label = "SMART：曲がりで送るのは、前のビーコンからこの秒数より後だけ（秒、Turn Time）。初期値と範囲は Kenwood TH-D75 の取扱説明書 14-17 頁（速さは km/h で読む）"
+default = 60
+min = 5
+max = 180
+
+[[settings]]
+key = "beacon"
+type = "enum"
+label = "ひとりでに送るビーコンの間隔（分）。画面の [AUTO] を入れたときだけ送る（始めるたびに切）。数え始めは、前のビーコンを送り始めたとき"
+default = "10"
+choices = { "3" = "3", "5" = "5", "10" = "10", "20" = "20", "30" = "30", "60" = "60" }
+
+# ---- the network (as APRS IGATE: mods/aprsigate) ----
+[[settings]]
+key = "igate"
+type = "bool"
+label = "I ゲートを使う：APRS NET のページに [IGATE] を出す（押したときだけ、電波で受けたパケットを APRS-IS へ送る。始めるたびに切。サーバーがパスコードを認めたときだけ）。切：受け取りと表示だけ"
+default = true
+
+[[settings]]
+key = "passcode"
+type = "str"
+label = "APRS-IS のパスコード（数字。持ち主が自分で書く。本体は計算しない。画面にもログにも出さない）。空：受け取りだけ（パスコード -1）"
+default = ""
+max = 6
+
+[[settings]]
+key = "pos_report"
+type = "bool"
+label = "自局の位置（GPS、なければ設定 lat / lon。約 18 m に丸め）を 30 分ごとに APRS-IS へ送る（認められたときだけ。電波には出さない）"
+default = false
+
+[[settings]]
+key = "server"
+type = "str"
+label = "APRS-IS のサーバー（名前か、数字のアドレス）"
+default = "asia.aprs2.net"
+max = 40
+
+[[settings]]
+key = "port"
+type = "int"
+label = "APRS-IS のポート（14580：自分で条件を付けて受け取る口）"
+default = 14580
+min = 1
+max = 65535
+
+[[settings]]
+key = "range_km"
+type = "int"
+label = "まわり何 km の局をサーバーから受け取るか（0：条件を付けない＝何も来ない）。初めの 15 km は、地図をいちばん広くしたときに画面に入る広さ（上下に約 15 km）。位置は 0.01 度（約 1 km）に丸めてサーバーに伝える"
+default = 15
+min = 0
+max = 500
+
+# ---- messages (as APRS MSG: mods/aprsmsg) ----
+[[settings]]
+key = "msg"
+type = "bool"
+label = "メッセージを送る（切：受けて見るだけ。送らず、ack も返さない）"
+default = true
+
+[[tests]]
+name = "読み込まれると準備をし、始めるまでは何もしない"
+steps = [
+  { wait_ms = 1500 },
+  { expect_log = "aprs.ready" },
+  { expect_ram = { symbol = "aprs_on", op = "==", value = 0 } },
+  { expect_ram = { symbol = "aprs_frames", op = "==", value = 0 } },
+]

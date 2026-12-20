@@ -1,0 +1,27 @@
+[module]
+id = "org.ic705cleanroom.worker"
+name = "作業スレッド（見本）"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "優先度の低い作業スレッドを 1 本作り、回った回数をログに出す。busy = 1 では休まずに回り、ファームの動作が止まらないことを確かめる。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 1024
+ram_bytes = 64
+
+[permissions]
+list = ["thread", "log"]
+
+[[settings]]
+key = "busy"
+type = "bool"
+label = "休まずに回る（優先度の確認用）"
+default = false
