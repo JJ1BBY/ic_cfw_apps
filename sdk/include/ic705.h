@@ -162,6 +162,18 @@ void ic_sleep_ms(uint32_t ms);
 void *ic_alloc(uint32_t bytes);
 uint32_t ic_alloc_left(void);
 
+/* permission "parts" (SD builds): the module's own parts, files
+ * built with it ([[part]] in module.toml, <FILE>.ICP on the card), read while it runs into the
+ * room [parts] room reserves after its library in heap_a. One part at a time: reading another
+ * takes the one in out (its stop function first). Call ic_part_load from the module's own
+ * thread (it reads the card and waits); 0 = read, < 0 = refused (the log says why).
+ * ic_part_fn(n): the part's function n (IC_PART_<FILE>_<FUNCTION> from ic705_config.h), 0 when
+ * no part is in or it has no such function. A part may call the module's functions, use its
+ * variables, the SDK the module's permissions allow, and the module's library. */
+int ic_part_load(const char *file);
+void ic_part_unload(void);
+void *ic_part_fn(uint32_t n);
+
 /* permission "heap.firmware": memory borrowed from the firmware's own heap
  * (its malloc), for data only. Never more than
  * the profile's cap in all (IC-705: 128 KiB), and only while the firmware keeps

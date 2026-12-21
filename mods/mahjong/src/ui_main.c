@@ -31,7 +31,7 @@ volatile int16_t mj_rects[400][4];               /* 1: the half-screen mode (row
 volatile uint32_t mj_test_long;          /* tests: every river full (24) with 4 calls, points 100,000 */           /* tests: draw the longest top line (SOUTH 4 HONBA 10 STICK 5, 5 dora, LEFT 70) */
 
 enum { SC_NONE, SC_MENU, SC_GAME, SC_RESULT, SC_FINAL, SC_RULES, SC_SCORES, SC_NET };
-enum { EV_TURN = 1, EV_PRESS, EV_EXIT, EV_TAP, EV_MODE };
+enum { EV_TURN = 1, EV_PRESS, EV_EXIT, EV_TAP, EV_MODE, EV_QUIT };
 
 /* the half-screen mode: the radio draws its top bar, frequency and S/Po meter in rows 1..145 of
  * its main screen (measured on the emulator's stock screen); the game
@@ -200,9 +200,13 @@ void on_touch(void)
     push((uint32_t)EV_TAP << 24 | (x & 0xFFFu) << 12 | (y & 0xFFFu));
 }
 
+/* the launcher's entry: open, or close when open. In half mode the keys are the radio's (EXIT
+ * too), so the launcher is the way out there (on a radio 2026-12-21: chosen again, it did
+ * nothing, and the game could be left only by FULL and EXIT) */
 void on_launch(void)
 {
     if (!mj_ui_on) want_open = 1;
+    else push((uint32_t)EV_QUIT << 24);
 }
 
 void on_stop(void)
@@ -1888,6 +1892,13 @@ static void handle(uint32_t e)
         int q;
         for (q = 0; q < 4; q++)
             if (y >= row_y(q) - 1 && y < row_y(q) + 19 && row_hidden(q)) { set_half(0); full = 1; return; }
+    }
+    if (type == EV_QUIT) {                    /* the launcher: close from any screen, as EXIT would at the end */
+        if (screen == SC_RULES) ic_settings_save();
+        if (netmode || screen == SC_NET) net_leave();
+        else if (screen == SC_GAME || screen == SC_RESULT) save_game();
+        close_ui();
+        return;
     }
     if (type == EV_EXIT) {
         if (screen == SC_RULES) { ic_settings_save(); screen = SC_MENU; full = 1; return; }

@@ -77,6 +77,18 @@ typedef int (*geti_t)(int);
 typedef void (*seti_t)(int, int);
 typedef void (*wake_t)(void);
 typedef uint32_t (*query_t)(uint32_t, uint32_t, int32_t, int32_t *);
+typedef void (*vg_clear_t)(int, int, int, int);
+
+/* Two ways to draw into the work surface:
+ * - the IC-705 (IC_TEXT_CONTEXT): its text_draw makes the given layer's surface
+ *   current itself, so the work surface is lent to a layer (LAYER) while it draws;
+ * - the IC-7300 (IC_TEXT_VG_CLEAR): its text_draw draws into the current surface
+ *   and uses the layer only for an origin (a table of 10: layer 0 is the whole
+ *   screen, origin at its bottom-left, y up from 272), so the SDK makes the work
+ *   surface current itself and clears it with vgClear. */
+#if defined(IC_TEXT_VG_CLEAR) && !defined(IC_TEXT_CONTEXT)
+#define TEXT_OWN 1
+#endif
 
 /* ---- UTF-8 -> Shift_JIS: ASCII, hiragana, katakana and a few marks (their
  * Shift_JIS codes follow the Unicode order); anything else becomes '?'.
@@ -228,10 +240,17 @@ void ic__text_reserve(void)
         return;                                      /* or another context is at it */
     }
     /* 64-byte aligned (the GPU's lines) */
+#ifdef IC_FW_MALLOC
     uint8_t *raw = (uint8_t *)ic__fw_alloc_keep(TW * TH * 2u + 64u);
+#else
+    uint8_t *raw = 0;                                /* the IC-7300: no firmware heap to borrow from */
+#endif
     buf_cached = raw != 0;
     if (!raw)
         raw = (uint8_t *)ic__alloc_uncached(TW * TH * 2u + 64u);
+#ifdef IC_HEAP_B_CACHED
+    buf_cached = 1;                                  /* the IC-7300: the SDK's second heap is cacheable too */
+#endif
     buf = raw ? (uint16_t *)(((uint32_t)raw + 63u) & ~63u) : 0;
     /* the queue in uncached memory (heap_b): the firmware's text drawing hands
      * the string to the GPU, which reads RAM, not the CPU's cache. In the
@@ -384,6 +403,26 @@ static void blend(int ox, int top, uint32_t argb, uint32_t w)
     ic__ov_flush(top < 0 ? 0u : (uint32_t)top, (uint32_t)(top + (int)TH));
 }
 
+/* the IC-7300's second heap is cacheable: the request (its string) is written
+ * out to the RAM before the firmware hands it on (on the IC-705, cached, every
+ * string came out as the last one written back) */
+static void clean_req(const struct req *r)
+{
+#ifdef IC_HEAP_B_CACHED
+    uint32_t a0 = (uint32_t)r & ~31u, e = (uint32_t)r + sizeof *r;
+    for (uint32_t a = a0; a < e; a += 32u)
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(a) : "memory");   /* DCCMVAC */
+    __asm__ volatile("dsb" ::: "memory");
+    if (ic__l2c_on()) {
+        for (uint32_t a = a0; a < e; a += 32u)
+            ic__l2c_clean_line(a);
+        ic__l2c_sync();
+    }
+#else
+    (void)r;
+#endif
+}
+
 /* text_width: the firmware returns the width as a float in the VFP register
  * s0 (its hard-float code); the SDK is built without the VFP, so s0 is read
  * right after the call and turned into whole pixels from its bits */
@@ -432,6 +471,34 @@ void ic__text_flip(void)
     ((getfv_t)IC_TEXT_GETFV)(0x1121, 4, cc);                 /* VG_CLEAR_COLOR */
     ((getfv_t)IC_TEXT_GETFV)(0x1122, 2, go);                 /* VG_GLYPH_ORIGIN */
     int mm = ((geti_t)IC_TEXT_GETI)(0x1100);                 /* VG_MATRIX_MODE */
+#ifdef TEXT_OWN
+    if (((make_current_t)IC_TEXT_MAKE_CURRENT)(dpy, surf, surf, ctx) != 1) {
+        ic_log("sdk.text_not_current");
+        ((make_current_t)IC_TEXT_MAKE_CURRENT)(dpy, draw, read, ctx);
+        return;
+    }
+    static const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const uint16_t pos[2] = {0u, (uint16_t)(272u - (TH - BASE))};   /* layer 0: y is counted down from 272 */
+    /* one clear and finish first: the first string after eglMakeCurrent did not reach the work
+     * surface (the emulator, 2026-12-21: the launcher's title, always the first, was drawn by the
+     * firmware and never seen) */
+    ((setfv_t)IC_TEXT_SETFV)(0x1121, 4, black);
+    ((vg_clear_t)IC_TEXT_VG_CLEAR)(0, 0, (int)TW, (int)TH);
+    ((finish_t)IC_TEXT_FINISH)();
+#ifdef IC_TEXT_FONT_CACHE
+    /* The firmware keeps 3 fonts ready ({font, -, size} in 12-byte entries); a string of one of
+     * them is drawn with that ready one, which did not land in the work surface (the emulator,
+     * 2026-12-21: the launcher's title, size 14, never seen; size 15 was). While the SDK draws,
+     * the entries match no font, so every string takes the font loaded for it (the firmware's
+     * own path for the other sizes); put back at the end. Only the display task draws text. */
+    volatile uint8_t *fc = (volatile uint8_t *)IC_TEXT_FONT_CACHE;
+    uint8_t fc_keep[3];
+    for (int i = 0; i < 3; i++) {
+        fc_keep[i] = fc[12 * i];
+        fc[12 * i] = 0xFFu;
+    }
+#endif
+#else
     volatile uint32_t *s = (volatile uint32_t *)(IC_TEXT_CONTEXT + 0xF4u + 4u * LAYER);
     volatile uint32_t *w = (volatile uint32_t *)(IC_TEXT_CONTEXT + 4u + 4u * LAYER);
     volatile uint32_t *h = (volatile uint32_t *)(IC_TEXT_CONTEXT + 0x50u + 4u * LAYER);
@@ -439,20 +506,28 @@ void ic__text_flip(void)
     uint32_t ss = *s, sw = *w, sh = *h, t0 = t[0], t1 = t[1];
     *s = surf; *w = TW; *h = TH;
     t[0] = (uint32_t)buf; t[1] = TW | TH << 16;
+#endif
     for (int k = 0; k < PER_FLIP; k++) {
         take_drop();                                         /* the launcher opened meanwhile */
         if (q_head == q_tail)
             break;
         struct req *r = &q[q_head];
+        clean_req(r);
         int width = width_px(r);
         int left = r->align == IC_TEXT_CENTRE ? r->x - width / 2 : r->align == IC_TEXT_RIGHT ? r->x - width : r->x;
         int top = r->y + (int)r->size - (int)BASE;           /* y is the top of a size-high box */
         if (width > 0) {
             /* one pass: the text's first TW pixels (a longer one is cut) */
+#ifdef TEXT_OWN
+            ((setfv_t)IC_TEXT_SETFV)(0x1121, 4, black);      /* VG_CLEAR_COLOR */
+            ((vg_clear_t)IC_TEXT_VG_CLEAR)(0, 0, (int)TW, (int)TH);
+            ((text_draw_t)IC_TEXT_DRAW)(0, r->sjis, r->len, r->font, r->size, 0xFFFFFFFFu, pos, 0, 0);
+#else
             ((bind_t)IC_TEXT_BIND)(IC_TEXT_CONTEXT, LAYER);
             ((clear_t)IC_TEXT_CLEAR)(IC_TEXT_CONTEXT, LAYER, 0x000000FFu);
             const uint16_t pos[2] = {0u, (uint16_t)BASE};
             ((text_draw_t)IC_TEXT_DRAW)((int)LAYER, r->sjis, r->len, r->font, r->size, 0xFFFFFFFFu, pos, 0, 0);
+#endif
             ((finish_t)IC_TEXT_FINISH)();
             if (!drop_ask)                                   /* dropped while the firmware drew it: not shown */
                 blend(left, top, r->argb, (uint32_t)width + 4u);     /* the glyphs' own edges reach a little past the advance */
@@ -463,8 +538,13 @@ void ic__text_flip(void)
             continue;                                        /* take_drop() moves q_head */
         q_head = (q_head + 1u) % NQ;
     }
+#ifndef TEXT_OWN
     *s = ss; *w = sw; *h = sh;
     t[0] = t0; t[1] = t1;
+#elif defined(IC_TEXT_FONT_CACHE)
+    for (int i = 0; i < 3; i++)
+        fc[12 * i] = fc_keep[i];
+#endif
     ((make_current_t)IC_TEXT_MAKE_CURRENT)(dpy, draw, read, ctx);
     ((setfv_t)IC_TEXT_SETFV)(0x1121, 4, cc);
     ((setfv_t)IC_TEXT_SETFV)(0x1122, 2, go);
@@ -473,8 +553,14 @@ void ic__text_flip(void)
 #else
 int ic_text(int x, int y, const char *utf8, int size, uint32_t argb, int align)
 {
-    (void)align;
-    return utf8 ? (int)ic_gfx_text((uint32_t)x, (uint32_t)y, utf8, size >= 14 ? 2 : 1, argb) : 0;
+    if (!utf8)
+        return 0;
+    /* the SDK's font, aligned as asked (on the IC-7300 2026-12-21 a right-aligned "IN RAM" was
+     * drawn from its right edge on, and only its "I" was seen) */
+    int scale = size >= 14 ? 2 : 1;
+    int w = (int)ic_gfx_text_width(utf8, scale);
+    int x0 = align == IC_TEXT_CENTRE ? x - w / 2 : align == IC_TEXT_RIGHT ? x - w : x;
+    return (int)ic_gfx_text((uint32_t)(x0 < 0 ? 0 : x0), (uint32_t)y, utf8, scale, argb);
 }
 int ic_text_sjis(int x, int y, const char *sjis, int len, int size, uint32_t argb, int align)
 {

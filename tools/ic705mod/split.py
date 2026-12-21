@@ -203,26 +203,29 @@ def abi_words(syms: dict[str, int]) -> tuple[int, int]:
     return _words(hashlib.sha256(text.encode()).digest())
 
 
-def build_resident(profile: H.Profile, obj_dir: Path, loader: bool = False, icm: int = 3
+def build_resident(profile: H.Profile, obj_dir: Path, loader: bool = False, icm: int = 3, parts: bool = False
                    ) -> tuple[Path, dict[str, int], int, list[str], list[str]]:
     """Link the resident part. Returns its ELF, symbols, end address, the hooks in
     table order and the sites it replaces. loader: with the SD-card loader
     (sdk/src/loader.c); its ABI words are the hash of the first link's symbols,
-    put in by a second link (only constants change, not the layout)."""
+    put in by a second link (only constants change, not the layout). parts: with the loader's parts
+    (IC_PARTS), only when a module of the build has [[part]]: about 1 KB of
+    the resident part, which a build without parts keeps for its modules."""
     abi = (0x12345679, 0x9ABCDEF1)                # not an immediate: loaded from a literal, as the real one
-    elf, syms, end, hooks, sites = _link_resident(profile, obj_dir, loader, abi, icm)
+    elf, syms, end, hooks, sites = _link_resident(profile, obj_dir, loader, abi, icm, parts)
     if loader and icm == 3:                       # format 4 names no resident build
         for _ in range(3):
             if abi_words(syms) == abi:
                 break
             abi = abi_words(syms)
-            elf, syms, end, hooks, sites = _link_resident(profile, obj_dir, loader, abi, icm)
+            elf, syms, end, hooks, sites = _link_resident(profile, obj_dir, loader, abi, icm, parts)
         else:
             raise H.HarnessError("the resident part's symbols do not settle between links")
     return elf, syms, end, hooks, sites
 
 
-def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[int, int], icm: int = 3):
+def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[int, int], icm: int = 3,
+                   parts: bool = False):
     mem = profile.data["memory"]
     slots_c, names, hooks = _slot_source(profile, loader)
     icm4 = []
@@ -234,6 +237,7 @@ def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[i
         icm4 += ["-DIC_LOG_FAR=1"] if "heap_a" in mem else []      # the log ring out of the image (runtime.c)
         icm4 += ["-DIC_ICM4=1", f"-DIC_MODEL_BIT={MODEL_BITS[H.model_of(profile).id]}u",
                 f"-DIC_NEXPORTS={n_exp}u", f"-DIC_NHOOK_IDS={n_hk}u"]
+        icm4 += ["-DIC_PARTS=1"] if parts else []
     if loader:
         key = ", ".join(f"0x{b:02x}" for b in module_key())
         slots_c += f"\n/* the signing key (work/keys/module.key) */\nconst uint8_t ic__loader_key[32] = {{ {key} }};\n"
@@ -309,6 +313,7 @@ SECTIONS {{
 # [depends] libraries = ["afsk"]; the loader reads <SHORT>.ICL before the module.
 LIBS = H.ROOT / "libs"
 PERM_LIB = 0x40000000                            # the module file is a library
+PERM_PART = 0x20000000                           # the file is a module's part
 
 
 def libraries() -> dict[str, H.Module]:
@@ -406,6 +411,177 @@ SECTIONS {{
                     syms["__lib_end"] - floor, syms, exp, funcs)
 
 
+# ---- parts: a module's own files, read while it runs ----
+# module.toml:
+#   [parts]
+#   room = 16384                 # bytes reserved after its library in heap_a while the module is in
+#   [[part]]
+#   file = "MJDV"                # MJDV.ICP on the card (8 characters)
+#   sources = ["parts/dv.c"]     # relative to the module's folder (not in src/: not in the module)
+#   exports = ["dv_open", ...]   # the functions the module calls through ic_part_fn(1, 2, ...)
+#   stop = "dv_stop"             # optional: called before the part is taken out
+# A part uses the SDK as its module's permissions allow, the module's library, and the module's own
+# functions and variables: calls through veneers whose address word, as every other word pointing
+# into the module, the loader moves by the module's own place (REL_OWNER).
+PART_LINK = 0x10000000                           # where a part is linked (the loader moves it)
+PART_SHIFT = (0x12340, 0x23450, -0x1230)         # the check: part, module, module's variables moved
+
+
+def module_parts(m: H.Module) -> list[dict]:
+    pts = m.raw.get("part", [])
+    if pts and "parts" not in m.permissions:
+        raise H.HarnessError(f"{m.id}: [[part]] needs the permission \"parts\"")
+    files = set()
+    for pt in pts:
+        f = str(pt.get("file", ""))
+        if not f or len(f) > 8 or not f.isalnum() or f.upper() in files:
+            raise H.HarnessError(f"{m.id}: a part's file must be 1-8 letters or digits, once each ({f!r})")
+        files.add(f.upper())
+        if not pt.get("sources") or not pt.get("exports"):
+            raise H.HarnessError(f"{m.id}: part {f}: sources and exports are needed")
+    if pts and int(m.raw.get("parts", {}).get("room", 0)) <= 0:
+        raise H.HarnessError(f"{m.id}: [parts] room (bytes) is needed with [[part]]")
+    return pts
+
+
+def _part_wants(m: H.Module, tag_dir: Path, fpu: str) -> set[str]:
+    """The names a module's parts leave undefined (compiled once with the module's settings)."""
+    flags = list(H.CFLAGS)
+    if "fpu" in m.permissions:
+        flags = [x for x in flags if not x.startswith("-mfloat-abi")] + H.FPU_BUILDS[fpu]
+    d = tag_dir / "partscan"
+    d.mkdir(parents=True, exist_ok=True)
+    want: set[str] = set()
+    for pt in module_parts(m):
+        for src in pt["sources"]:
+            o = d / f"{str(pt['file']).upper()}_{Path(src).name}.o"
+            H._run([B.GCC, *flags, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"),
+                    "-include", str(tag_dir / "ic705_config.h"), "-c", str(m.path / src), "-o", str(o)])
+            want |= {line.split()[-1] for line in H._run([B.NM, "-u", str(o)]).splitlines()}
+    return want
+
+
+def _elf_symbols(elf: Path) -> dict[str, tuple[int, str]]:
+    """name -> (value, FUNC / OBJECT) of every function and variable in the ELF, local ones too;
+    a name given twice (two static ones) maps to None and cannot be used by a part."""
+    out: dict[str, tuple[int, str] | None] = {}
+    for line in H._run([B.GCC.replace("gcc", "readelf"), "-sW", str(elf)]).splitlines():
+        p = line.split()
+        if len(p) >= 8 and p[0].rstrip(":").isdigit() and p[6] != "UND" and p[3] in ("FUNC", "OBJECT"):
+            v = (int(p[1], 16), p[3])
+            out[p[7]] = v if p[7] not in out or out[p[7]] == v else None
+    return out
+
+
+def build_part(profile: H.Profile, m: H.Module, pt: dict, m_tag_dir: Path, m_elf: Path, m_base: int,
+               m_end: int, m_far: tuple[int, int] | None, lib: "BuiltLib | None", obj_dir: Path,
+               fpu: str = "vfpv3") -> tuple[bytes, int, dict, dict, Path]:
+    """One part of module m (format 4): compiled as the module's sources are (its settings), linked
+    at PART_LINK against the module's symbols, moved by the loader. Returns its image, the bytes it
+    takes in the room (with its zeroed variables), its symbols, its exports {"launcher.stop": stop}
+    and the folder with its moves.json."""
+    f = str(pt["file"]).upper()
+    d = obj_dir / f"part_{f}"
+    d.mkdir(parents=True, exist_ok=True)
+    flags = list(H.CFLAGS)
+    if "fpu" in m.permissions:
+        flags = [x for x in flags if not x.startswith("-mfloat-abi")] + H.FPU_BUILDS[fpu]
+    cfg = m_tag_dir / "ic705_config.h"
+    objs = []
+    for src in pt["sources"]:
+        sp = m.path / src
+        o = d / (Path(src).name + ".o")
+        H._run([B.GCC, *flags, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"), "-include", str(cfg),
+                "-c", str(sp), "-o", str(o)])
+        objs.append(o)
+    rel = d / "part.o"
+    H._run([B.GCC.replace("gcc", "ld"), "-r", "-o", str(rel), *map(str, objs)])
+    exp = abi_exports()
+    lnum = lib_numbers(lib.lib) if lib else {}
+    msyms = _elf_symbols(m_elf)
+    allowed = set(H.ALWAYS_ALLOWED)
+    for perm in m.permissions:
+        allowed |= H.PERMISSION_FUNCTIONS.get(perm, set())
+    if "fpu" in m.permissions:
+        allowed |= H._libm_functions()
+    undef = {line.split()[-1] for line in H._run([B.NM, "-u", str(rel)]).splitlines()}
+    funcs, datas, bad = [], [], []
+    for u in sorted(undef):
+        if u in exp:                                  # the SDK: the part's own import slots
+            if not (u in allowed or u.startswith(H.ALWAYS_ALLOWED_PREFIX)):
+                bad.append(f"{u} (not allowed by {m.permissions})")
+        elif u in lnum:                               # the module's library
+            pass
+        elif u in msyms:                              # the module's own
+            if msyms[u] is None:
+                bad.append(f"{u} (two of that name in the module)")
+            elif msyms[u][1] == "FUNC":
+                funcs.append(u)
+            else:
+                datas.append(u)
+    if bad:
+        raise H.HarnessError(f"{m.id}: part {f} uses " + "; ".join(bad))
+    # calls into the module: renamed to a veneer whose word holds the module's function
+    if funcs:
+        H._run([B.OBJCOPY, *[a for u in funcs for a in ("--redefine-sym", f"{u}=__icm_{u}")], str(rel)])
+    ven = ["/* generated by tools/ic705mod/split.py: a part's calls into its module */",
+           ".syntax unified", ".thumb"]
+    for u in funcs:
+        ven += [f'.section .text.icm.{u},"ax",%progbits', ".align 2", f".global __icm_{u}",
+                f".type __icm_{u}, %function", ".thumb_func", f"__icm_{u}:", "    ldr.w pc, [pc, #0]", f"    .word {u}"]
+    (d / "veneers.S").write_text("\n".join(ven) + "\n", encoding="ascii")
+    numbers = {str(x): i for i, x in enumerate(pt["exports"], 1)}
+    stop = pt.get("stop")
+    room = int(m.raw["parts"]["room"])
+
+    def link(at: int, mshift: int, fshift: int, ldir: Path):
+        ldir.mkdir(exist_ok=True)
+        ld = ldir / "part.ld"
+        ld.write_text(f"""
+MEMORY {{ area (rwx) : ORIGIN = {at:#x}, LENGTH = {room:#x} }}
+SECTIONS {{
+  .text : {{ *(.text*) *(.rodata*) }} > area
+  .data : {{ *(.data*) }} > area
+  .bss  : {{ *(.bss*) . = ALIGN(8); __module_end = .; }} > area
+  /DISCARD/ : {{ *(.ARM.exidx*) *(.comment) *(.ARM.attributes) }}
+}}
+""", encoding="ascii")
+        asm, sfuncs, data = _imports_source(rel, lib, numbers)
+        (ldir / "imports.S").write_text(asm, encoding="ascii")
+        far = m_far or (0, 0)
+        def addr(u):
+            v = msyms[u][0]
+            return v + (fshift if m_far and far[0] <= (v & ~1) <= far[1] else mshift)
+        elf = ldir / "part.elf"
+        libs = ([H._fpu_lib("libm.a", fpu), H._fpu_lib("libc_nano.a", fpu)] if "fpu" in m.permissions
+                else ["-lc_nano"])
+        H._run([B.GCC, *flags, "-T", str(ld), "-Wl,--gc-sections", "-Wl,-q", "-Wl,--no-fix-cortex-a8",
+                *[f"-Wl,--defsym={x}=0" for x in data], *[f"-Wl,--defsym={u}={addr(u):#x}" for u in funcs + datas],
+                str(ldir / "imports.S"), str(d / "veneers.S"), "-Wl,--undefined=ic__lib_exports",
+                *[f"-Wl,--undefined={x}" for x in [*numbers, *([stop] if stop else [])]],
+                f"-Wl,-Map={ldir / 'part.map'}", "-o", str(elf), str(rel), *libs, "-lgcc"])
+        binf = ldir / "part.bin"
+        H._run([B.OBJCOPY, "-O", "binary", "-R", ".bss", str(elf), str(binf)])
+        return elf, binf.read_bytes(), _symbols(elf), sfuncs, data
+
+    elf, image, syms, sfuncs, data = link(PART_LINK, 0, 0, d)
+    size = syms["__module_end"] - PART_LINK
+    if size > room:
+        raise H.HarnessError(f"{m.id}: part {f} takes {size} bytes, [parts] room is {room}")
+    moves, imps = relocations(elf, image, PART_LINK, syms["__module_end"], None, data, owner=(m_base, m_end, m_far))
+    _, other, _, _, _ = link(PART_LINK + PART_SHIFT[0], PART_SHIFT[1], PART_SHIFT[2], d / "shifted")
+    got = apply_moves(image, moves, PART_SHIFT[0], 0, PART_SHIFT[1], PART_SHIFT[2] if m_far else 0)
+    if got != other:
+        raise H.HarnessError(f"{m.id}: part {f}: the relocation list does not move it right")
+    slots = [((syms[x] & ~1) + 4 - PART_LINK, n) for x, n in sfuncs if x in syms]
+    (d / "moves.json").write_text(json.dumps({
+        "link": PART_LINK, "far_link": 0, "relocs": moves,
+        "lib_exports": [syms.get("ic__lib_exports", 0), max(numbers.values()) + 1],
+        "imports": [[o, n] for o, n in slots] + [[o, n | 0x80000000] for o, n in imps]}), encoding="ascii")
+    exports = {"launcher.stop": stop} if stop else {}
+    return image, size, syms, exports, d
+
+
 def module_far(m: H.Module, sd: bool) -> bool:
     """[resources] variables = "heap" (SD builds): the zeroed variables at the top of heap_a."""
     return sd and m.resources.get("variables", "area") == "heap"
@@ -424,20 +600,28 @@ def build_module(profile: H.Profile, m: H.Module, values: dict, resident_elf: Pa
     mem = profile.data["memory"]
     extra = {f for perm, fs in (lib.functions.items() if lib else []) if perm in m.permissions for f in fs}
     obj, exports = H._module_object(m, values, obj_dir, fpu, extra_allowed=extra)
+    keep: list[str] = []
+    if icm == 4 and module_parts(m):
+        # what its parts use of the module stays global and linked: a
+        # function or variable of the module that no part names may be dropped as unused
+        want = _part_wants(m, obj_dir / m.tag, fpu)
+        obj, exports = H._module_object(m, values, obj_dir, fpu, extra_allowed=extra, keep_global=want)
+        glob = {line.split()[-1] for line in H._run([B.NM, "--defined-only", "-g", str(obj)]).splitlines()}
+        keep = sorted(want & glob)
     # far: the first link only measures the variables, in an area wide enough for them (the module
     # may fit only once they are out); the second places them and keeps to the real area
     elf, image, size, syms = _link_module(profile, m, obj, exports, resident_elf, base, obj_dir, 0, measure=far,
-                                          fpu=fpu, icm=icm, lib=lib)
+                                          fpu=fpu, icm=icm, lib=lib, keep_syms=keep)
     if not far or size == len(image):
         if far:                                         # nothing to move: link again within the area
             elf, image, size, syms = _link_module(profile, m, obj, exports, resident_elf, base, obj_dir, 0, fpu=fpu,
-                                                  icm=icm, lib=lib)
+                                                  icm=icm, lib=lib, keep_syms=keep)
         return elf, image, size, syms, exports, 0
     n = (size - len(image) + 7) & ~7
     if n > mem["heap_a"][1] - mem["heap_a"][0] - 0x4000:
         raise H.HarnessError(f"{m.id}: {n} bytes of variables do not fit at the top of heap_a")
     elf, image, size, syms = _link_module(profile, m, obj, exports, resident_elf, base, obj_dir, n, fpu=fpu, icm=icm,
-                                          lib=lib)
+                                          lib=lib, keep_syms=keep)
     return elf, image, size, syms, exports, n
 
 
@@ -516,6 +700,7 @@ _PC_RELATIVE = {"R_ARM_THM_CALL", "R_ARM_THM_JUMP24", "R_ARM_THM_JUMP19", "R_ARM
 # the top of heap_a, else into the module; 0/1 a 32-bit word, 2/3 a Thumb MOVW, 4/5 a Thumb MOVT
 # (followed by one more word: the low 16 bits of the address it was linked for)
 REL_ABS32, REL_MOVW, REL_MOVT = 0, 2, 4
+REL_OWNER = 8                                    # a part's word pointing into its module (| 1: the module's variables)
 
 
 def thm_imm16(image: bytes, off: int) -> int:
@@ -530,12 +715,18 @@ def thm_set_imm16(image: bytearray, off: int, v: int) -> None:
     struct.pack_into("<HH", image, off, hw1, hw2)
 
 
-def apply_moves(image: bytes, relocs: list[tuple[int, int, int]], delta: int, far_delta: int) -> bytes:
+def apply_moves(image: bytes, relocs: list[tuple[int, int, int]], delta: int, far_delta: int,
+                owner_delta: int = 0, owner_far_delta: int = 0) -> bytes:
     """What the loader does with the relocation list (the same steps as sdk/src/loader.c), for the
-    check against a second link and for the tests."""
+    check against a second link and for the tests. A part's kinds with REL_OWNER point into its
+    module (owner_delta) or the module's variables at the top of heap_a (owner_far_delta)."""
     out = bytearray(image)
     for off, kind, low in relocs:
-        d = far_delta if kind & 1 else delta
+        if kind & REL_OWNER:
+            d = owner_far_delta if kind & 1 else owner_delta
+        else:
+            d = far_delta if kind & 1 else delta
+        kind &= 7
         if kind & ~1 == REL_ABS32:
             struct.pack_into("<I", out, off, (struct.unpack_from("<I", out, off)[0] + d) & 0xFFFFFFFF)
         elif kind & ~1 == REL_MOVW:
@@ -546,7 +737,8 @@ def apply_moves(image: bytes, relocs: list[tuple[int, int, int]], delta: int, fa
 
 
 def relocations(elf: Path, image: bytes, base: int, area_end: int, far: tuple[int, int] | None,
-                data: list[str]) -> tuple[list[tuple[int, int, int]], list[tuple[int, int]]]:
+                data: list[str], owner: tuple[int, int, tuple[int, int] | None] | None = None
+                ) -> tuple[list[tuple[int, int, int]], list[tuple[int, int]]]:
     """Format 4: from a module linked with --emit-relocs, the words the loader must change.
     Returns the relocations [(offset in the image, kind, low 16 bits for a MOVT)] and the data
     imports [(offset, number)]. A MOVT holds only the high half of an address: the low half is
@@ -565,6 +757,11 @@ def relocations(elf: Path, image: bytes, base: int, area_end: int, far: tuple[in
             return 0
         if far and far[0] <= v <= far[1]:
             return 1
+        if owner:                                       # a part: its module
+            if owner[0] <= v <= owner[1]:
+                return REL_OWNER
+            if owner[2] and owner[2][0] <= v <= owner[2][1]:
+                return REL_OWNER | 1
         return None
 
     for line in text.splitlines():
@@ -641,7 +838,7 @@ SHIFT_CHECK = (0x12340, -0x2340)          # format 4: the second link, this far 
 
 
 def _link_module(profile, m, obj, exports, resident_elf, base, obj_dir, far_bytes, measure=False, fpu="vfpv3",
-                 icm=3, far_shift=0, check=True, lib=None, area_end=None, lib_exports=None):
+                 icm=3, far_shift=0, check=True, lib=None, area_end=None, lib_exports=None, keep_syms=()):
     mem = profile.data["memory"]
     area_len = 0x1000000 if measure else (area_end or mem["code_end"]) - base   # measure: 16 MiB, nothing is kept
     if not check:
@@ -679,7 +876,7 @@ SECTIONS {{
         link = [f"-Wl,--just-symbols={resident_elf}", *([f"-Wl,--just-symbols={lib.elf}"] if lib else [])]
         libs = [H._fpu_lib("libm.a", fpu), H._fpu_lib("libc_nano.a", fpu)] if "fpu" in m.permissions else []
     H._run([B.GCC, *H.CFLAGS, "-T", str(ld), "-Wl,--gc-sections", *link,
-            *[f"-Wl,--undefined={s}" for s in exports.values()], f"-Wl,-Map={obj_dir / 'mod.map'}", "-o", str(elf),
+            *[f"-Wl,--undefined={s}" for s in [*exports.values(), *keep_syms]], f"-Wl,-Map={obj_dir / 'mod.map'}", "-o", str(elf),
             str(obj), *libs, "-lgcc"])
     H._check_irq_handlers(profile, [m], {m.id: exports}, elf)
     if fpu == "vfpv3-d16" and not measure:              # every module file, as linked (H.fpu_report)
@@ -696,7 +893,7 @@ SECTIONS {{
             sdir.mkdir(exist_ok=True)
             _, other, _, _ = _link_module(profile, m, obj, exports, resident_elf, base + SHIFT_CHECK[0], sdir,
                                           far_bytes, False, fpu, icm, SHIFT_CHECK[1], check=False, lib=lib,
-                                          area_end=area_end, lib_exports=lib_exports)
+                                          area_end=area_end, lib_exports=lib_exports, keep_syms=keep_syms)
             _check_moves(image, other, moves, SHIFT_CHECK[0], SHIFT_CHECK[1] if far_bytes else 0, m.id)
         opt = optional_functions(m)                     # [permissions] optional: marked for the loader
         by_number = {v[0]: k for k, v in abi_exports().items()}
@@ -748,13 +945,16 @@ header (with the launcher's name, modes, order, entry
 
 def module_file4(m_dir: Path, image: bytes, bss: int, exports: dict[str, str], m_syms: dict[str, int],
                  perms: list[str], m: H.Module, far: int, models: list[str], lib_number: int = 0,
-                 is_lib: bool = False) -> bytes:
+                 is_lib: bool = False, owner: int = 0, room: int = 0, part_name: str = "") -> bytes:
     """A module file of format 4: for every model named, however
     its resident part is built. Header (0x90), image, hooks [hook number, function], imports
     [offset, export number (| 0x80000000: add to the word)], relocations [offset << 4 | kind
     (REL_*), a MOVT followed by the low 16 bits of its address]; 0x14 counts their words. Addresses are the link's (0x18);
     the loader moves them to where it puts the module. A library (is_lib): 0x84 its export table
-    (ic__lib_exports, link address) and 0x88 its entries; 0 in a module."""
+    (ic__lib_exports, link address) and 0x88 its entries; 0 in a module.
+    Parts: a module with [[part]] has 0x0C its id's CRC-32 (owner) and
+    0x8C the room its parts are read into (room); a part (part_name) has PERM_PART, 0x0C its
+    module's CRC-32, 0x84 / 0x88 its export table, no hooks."""
     mv = json.loads((m_dir / "moves.json").read_text(encoding="ascii"))
     hk = abi_hooks()
     oh = m.optional_hooks() if m else set()
@@ -771,9 +971,13 @@ def module_file4(m_dir: Path, image: bytes, bss: int, exports: dict[str, str], m
     pw |= (lib_number & 0xFF) << 8                   # the library it needs (split.py libraries)
     if is_lib:
         pw |= PERM_LIB
-    lib_exp = mv.get("lib_exports", [0, 0]) if is_lib else [0, 0]
-    la = H.launcher_spec(m)
-    if la:
+    if part_name:
+        pw |= PERM_PART
+    lib_exp = mv.get("lib_exports", [0, 0]) if is_lib or part_name else [0, 0]
+    la = None if part_name else H.launcher_spec(m)
+    if part_name:
+        name, modes, order = part_name, 0, 100
+    elif la:
         name, modes, order = la["name"], la["modes"], la["order"]
     else:
         name = (m.raw.get("module", {}).get("short") or m.tag.split("_")[-1][:8]).upper()
@@ -784,10 +988,10 @@ def module_file4(m_dir: Path, image: bytes, bss: int, exports: dict[str, str], m
     for x in models:
         bits |= MODEL_BITS[x]
     tail = name.encode("ascii")[:23].ljust(24, bytes(1)) + struct.pack("<II", modes, far)
-    tail += struct.pack("<4I", mv["far_link"], lib_exp[0], lib_exp[1], 0)
+    tail += struct.pack("<4I", mv["far_link"], lib_exp[0], lib_exp[1], room)
     body = image + ent + imp + rel
     crc = zlib.crc32(tail + body) & 0xFFFFFFFF
-    head = struct.pack("<4sI2I2I6I", b"ICMD", 4, bits, 0, len(mv["imports"]), len(rel) // 4,
+    head = struct.pack("<4sI2I2I6I", b"ICMD", 4, bits, owner, len(mv["imports"]), len(rel) // 4,
                        mv["link"], len(image), bss, HEAD4 + len(image), len(ent) // 8, pw)
     head += struct.pack("<4I", entry, crc, stop, order) + bytes(32) + tail
     assert len(head) == HEAD4
@@ -934,10 +1138,18 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
     obj_dir = out / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
     mem = profile.data["memory"]
-    r_elf, r_syms, r_end, hooks, sites = build_resident(profile, obj_dir, loader=sd, icm=icm)
+    # the loader's parts only when a module of this build has some (the IC-705's module area keeps the KB)
+    def _has_parts(d: Path) -> bool:
+        try:
+            return bool(module_parts(H.Module.load(d)))
+        except H.HarnessError:
+            return False                        # the module's own error comes below, after the old files are gone
+    with_parts = bool(sd and icm == 4 and any(_has_parts(d) for d in mod_dirs))
+    r_elf, r_syms, r_end, hooks, sites = build_resident(profile, obj_dir, loader=sd, icm=icm, parts=with_parts)
     base = r_syms["__module_base"]
     if sd:                                      # a build that fails leaves no old list or files behind
-        for old in [*(out / "MODS").glob("*.ICM"), *(out / "MODS").glob("*.ICL"), out / "MODS" / "LIST.TXT"]:
+        for old in [*(out / "MODS").glob("*.ICM"), *(out / "MODS").glob("*.ICL"), *(out / "MODS").glob("*.ICP"),
+                    out / "MODS" / "LIST.TXT"]:
             old.unlink(missing_ok=True)
     # the libraries the modules ask for, built once (SD builds only)
     known = libraries()
@@ -975,13 +1187,14 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         # SD card (MODS/<name>.ICM and MODS/ACTIVE.TXT naming it)
         sdir = out / "MODS"
         sdir.mkdir(parents=True, exist_ok=True)
-        for old in [*sdir.glob("*.ICM"), *sdir.glob("*.ICL"), sdir / "LIST.TXT"]:
+        for old in [*sdir.glob("*.ICM"), *sdir.glob("*.ICL"), *sdir.glob("*.ICP"), sdir / "LIST.TXT"]:
             old.unlink(missing_ok=True)             # also the list: a build that fails leaves no old one behind
         names = []
         sd_mods = []                                # every module file, for verify (verify_sd)
         for k, d in enumerate(mod_dirs):
             if k == 0:
                 mk, img, size, msyms, exp, values_k, far = m, m_image, m_size, m_syms, exports, values, m_far
+                mk_elf, mk_dir = m_elf, obj_dir
             else:
                 mk = H.Module.load(d)
                 H.check_combination([mk], profile)
@@ -995,8 +1208,9 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
                 values_k = {x.key: x.check(given_k.get(x.key, x.default)) for x in mk.settings}
                 odir = obj_dir / f"m{k}"
                 odir.mkdir(parents=True, exist_ok=True)
-                _, img, size, msyms, exp, far = build_module(profile, mk, values_k, r_elf, base, odir,
-                                                             module_far(mk, sd), mod_fpu(mk), icm, lib=lib_of(mk))
+                mk_elf, img, size, msyms, exp, far = build_module(profile, mk, values_k, r_elf, base, odir,
+                                                                  module_far(mk, sd), mod_fpu(mk), icm, lib=lib_of(mk))
+                mk_dir = odir
                 H.check_resources(mk, {"code_bytes": len(img), "ram_bytes": size - len(img) + far})
                 if base + size > mem["code_end"]:
                     raise H.HarnessError(f"{mk.id}: {size} bytes from {base:#x} do not fit below {mem['code_end']:#x}")
@@ -1005,10 +1219,28 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
                 raise H.HarnessError(f"{mk.id}: a second module file named {name}")
             names.append(name)
             lk = lib_of(mk)
+            # its parts: format 4 on the card only
+            pts = module_parts(mk)
+            if pts and (icm != 4 or not sd):
+                raise H.HarnessError(f"{mk.id}: parts need module files of format 4 (--sd)")
+            owner = zlib.crc32(mk.id.encode("utf-8")) & 0xFFFFFFFF if pts else 0
+            room = int(mk.raw.get("parts", {}).get("room", 0)) if pts else 0
+            part_info = []
+            for pt in pts:
+                mfar = (msyms["__far_start"], msyms["__far_end"]) if far else None
+                p_img, p_size, p_syms, p_exp, p_dir = build_part(profile, mk, pt, mk_dir / mk.tag, mk_elf, base,
+                                                                 base + size, mfar, lk, mk_dir, mod_fpu(mk))
+                pname = str(pt["file"]).upper() + ".ICP"
+                pdata = module_file4(p_dir, p_img, p_size - len(p_img), p_exp, p_syms, mk.permissions, mk, 0,
+                                     file_models(mk, mdl, mod_fpu(mk)), lib_number=lk.number if lk else 0,
+                                     owner=owner, part_name=str(pt["file"]).upper())
+                (sdir / pname).write_bytes(pdata)
+                part_info.append({"file": pname, "sha256": hashlib.sha256(pdata).hexdigest(),
+                                  "sizes": {"code_bytes": len(p_img), "room_bytes": p_size}, "exports": list(pt["exports"])})
             if icm == 4:
                 data = module_file4(obj_dir if k == 0 else obj_dir / f"m{k}", img, size - len(img), exp, msyms,
                                     mk.permissions, mk, far, file_models(mk, mdl, mod_fpu(mk)),
-                                    lib_number=lk.number if lk else 0)
+                                    lib_number=lk.number if lk else 0, owner=owner, room=room)
             else:
                 data = module_file(profile, r_syms, base, img, size - len(img), hooks, exp, msyms, mk.permissions,
                                    mk, far, lib_number=lk.number if lk else 0)
@@ -1019,7 +1251,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
                             "launcher": "launcher" in exp, "sha256": hashlib.sha256(data).hexdigest(),
                             "map": str((obj_dir if k == 0 else obj_dir / f"m{k}") / "mod.map"),
                             "sizes": {"code_bytes": len(img), "ram_bytes": size - len(img) + far,
-                                      "area_bytes": size, "heap_variables": far}})
+                                      "area_bytes": size, "heap_variables": far},
+                            "parts": part_info, "parts_room": room})
         # the libraries (not listed: the loader reads one when a module asks for it)
         sd_libs = []
         for name, bl in built.items():

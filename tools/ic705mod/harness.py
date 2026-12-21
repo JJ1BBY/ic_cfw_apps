@@ -53,6 +53,8 @@ PERMISSION_FUNCTIONS = {
     "thread": {"ic_thread_start", "ic_sleep_ms"},
     "heap": {"ic_alloc", "ic_alloc_left"},
     "heap.firmware": {"ic_fw_alloc", "ic_fw_free"},
+    # parts read while the module runs: the module's own [[part]] files
+    "parts": {"ic_part_load", "ic_part_unload", "ic_part_fn"},
     "borrow.picture": {"ic_borrow_picture"},
     "gps.read": {"ic_gps_fix"},
     "settings": {"ic__setting_int", "ic__setting_str", "ic__setting_set", "ic__setting_text",
@@ -685,6 +687,13 @@ def _module_object(m: Module, values: dict, out: Path, fpu: str = "vfpv3", extra
     lines = [f"/* generated for {m.id} {m.version} */"]
     for s in m.settings:
         lines.append(f"#define IC_CFG_{s.key.upper()} {s.c_value(values[s.key])}")
+    # the module's parts: the file to give ic_part_load and the number of
+    # each function its export table holds, for ic_part_fn (1, 2, ... in the order of [[part]] exports)
+    for pt in m.raw.get("part", []):
+        f = str(pt["file"]).upper()
+        lines.append(f'#define IC_PART_{f} "{f}.ICP"')
+        for i, fn in enumerate(pt.get("exports", []), 1):
+            lines.append(f"#define IC_PART_{f}_{str(fn).upper()} {i}u")
     cfg.write_text("\n".join(lines) + "\n", encoding="ascii")
     objs = []
     if "settings" in m.permissions:
@@ -966,8 +975,10 @@ def core_defines(profile: Profile) -> list[str]:
         n = profile.data["net"]
         out += [f"-DIC_NET_{k.upper()}={n[k]:#x}u" for k in
                 ("socket", "close", "connect", "send", "recv", "setsockopt", "resolve", "address", "mode", "status")]
-    if model_of(profile).data.get("fw_heap_from") == "heap_a" and "fw_heap" not in profile.data:
+    heap_a_fw = model_of(profile).data.get("fw_heap_from") == "heap_a" and "fw_heap" not in profile.data
+    if heap_a_fw:
         out.append("-DIC_FW_FROM_HEAP_A=1")                # ic_fw_alloc from heap_a (sdk/src/runtime.c)
+        out.append("-DIC_HEAP_B_CACHED=1")                 # the IC-7300: no uncached RAM known (the profile's [memory])
     if "fw_heap" in profile.data:
         h = profile.data["fw_heap"]
         out += [f"-DIC_FW_MALLOC={h['malloc']:#x}u", f"-DIC_FW_LOCK={h['lock']:#x}u", f"-DIC_FW_UNLOCK={h['unlock']:#x}u",
@@ -975,7 +986,7 @@ def core_defines(profile: Profile) -> list[str]:
                 f"-DIC_FW_CAP={h['cap']}u", f"-DIC_FW_RESERVE={h['reserve']}u"]
         if profile.data.get("overlay", {}).get("color"):
             out.append("-DIC_OVERLAY_COLOR=1")             # the GR3 layer in colour, from the firmware heap
-    if "text" in profile.data and "fw_heap" in profile.data:
+    if "text" in profile.data and ("fw_heap" in profile.data or heap_a_fw):
         out += [f"-DIC_TEXT_{k.upper()}={v:#x}u" for k, v in profile.data["text"].items()]
     bp = profile.data.get("borrow", {}).get("picture")
     if bp:
@@ -1014,6 +1025,10 @@ def core_defines(profile: Profile) -> list[str]:
                  "mode_dv")]
         if "mode" in profile.data.get("radio", {}):
             out.append(f"-DIC_DV_MODE_AT={profile.data['radio']['mode']:#x}u")
+    if "power" in profile.data.get("radio", {}):
+        # the IC-7300: its switch-off is a sleep; the loader takes the module out then (sdk/src/loader.c)
+        out += [f"-DIC_RADIO_POWER={profile.data['radio']['power']:#x}u",
+                f"-DIC_RADIO_POWER_OFF={profile.data['radio']['power_off']}u"]
     if "activity" in profile.data.get("ui", {}):
         out.append(f"-DIC_UI_ACTIVITY={profile.data['ui']['activity']:#x}u")   # sdk/src/runtime.c ic__activity
     ms = profile.data.get("side_switch", {}).get("ms_counter") or profile.data.get("radio", {}).get("ms_counter")
@@ -1021,9 +1036,13 @@ def core_defines(profile: Profile) -> list[str]:
         out.append(f"-DIC_MS_COUNTER={ms:#x}u")           # the radio's 1 kHz millisecond counter (sdk/src/tx.c)
     if "cw_keyer" in profile.data:
         c = profile.data["cw_keyer"]
-        out += [f"-DIC_CW_{k.upper()}={c[k]:#x}u" for k in
-                ("state", "ring", "start", "stop_fifo", "stop_memory", "wpm", "breakin", "vfo_select", "vfo_table",
-                 "mode_kind")]
+        need = ("state", "ring", "start", "stop_fifo", "stop_memory", "breakin", "vfo_table", "mode_kind")
+        missing = [k for k in need if k not in c]
+        if missing:
+            raise HarnessError(f"[cw_keyer] lacks {', '.join(missing)}")
+        # wpm and vfo_select are optional: the IC-7300 has no WPM function (the SDK divides 2400 by
+        # the dot) and one VFO entry for the current VFO (sdk/src/runtime.c ic__cw_ready)
+        out += [f"-DIC_CW_{k.upper()}={c[k]:#x}u" for k in (*need, "wpm", "vfo_select") if k in c]
     if "ui" in profile.data:
         u = profile.data["ui"]
         out += [f"-DIC_UI_MODE_LIST={u['mode_list']:#x}u", f"-DIC_UI_MODE_LIST_OPEN={u['mode_list_open']:#x}u"]
@@ -1154,8 +1173,11 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
                                                "touch.event": "ic__launcher_touch"}}
         if "screen.capture" in profile.hooks:
             exports["sdk.launcher"]["screen.capture"] = "ic__ov_capture"   # the overlay into the capture
-        if "function_screen" in profile.data.get("launcher", {}) and "display.flip" in profile.hooks:
-            exports["sdk.launcher"]["display.flip"] = "ic__launcher_flip"   # the button on FUNCTION page 2
+        if "display.flip" in profile.hooks:
+            # the text queued by ic_text (it draws first, sdk/src/text.c), and the button on FUNCTION
+            # page 2 where the profile has that page (the IC-705). Hooked only with the button before:
+            # on the IC-7300 the queued text was never drawn (2026-12-21)
+            exports["sdk.launcher"]["display.flip"] = "ic__launcher_flip"
     elif "display.flip" in profile.hooks and (update_guard_on(profile) or
                                               any("ui.draw" in getattr(m, "permissions", ["ui.draw"]) for m in mods)):
         # no launcher: the SDK still draws the text queued by ic_text (sdk/src/text.c) in the display
@@ -1214,6 +1236,12 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
                          f"    {cname}(raw < 128u ? ic__key_in_map[raw] : 0);\n}}")
         if spec["kind"] == "before":
             body = [f"    {s}();" for _, _, s in handlers]
+            pre_call = spec.get("before_call")
+            if pre_call:
+                # the hook's own core function first, every time (the IC-7300's dials: the steps are
+                # used before the firmware's dial handlers see them, sdk/src/runtime.c ic__dial_hide)
+                c.append(f"void {pre_call}(void);")
+                body = [f"    {pre_call}();"] + body
             if hook == "ui.tick":
                 # the colour table of the overlay layer follows its changes frame by frame (sdk/src/overlay.c)
                 c.append("void ic__ov_tick(void) __attribute__((weak));")

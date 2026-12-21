@@ -46,6 +46,7 @@ uint32_t ic__mod_base, ic__mod_delta;             /* where the module in RAM was
 #define MAX_MODS 20u                      /* the launcher shows them in pages of 7 */
 #define PERM_TX_RANGE 0x80000000u         /* never loaded (CLAUDE.md) */
 #define PERM_LIB      0x40000000u         /* a library (split.py libraries): read into heap_a */
+#define PERM_PART     0x20000000u         /* a module's part: read while it runs */
 #define LIB_OF(p)     (((p) >> 8) & 0xFFu) /* the library a module needs (1..ic__lib_count) */
 extern void *volatile ic__lib_slots[];
 extern const char *const ic__lib_files[];
@@ -54,6 +55,16 @@ uint32_t ic__heap_lib_base(void);
 uint32_t ic__heap_lib_room(void);
 void ic__heap_lib_set(uint32_t n);
 static uint32_t lib_loaded, lib_stop;      /* the library in heap_a (its number), its stop function */
+static uint32_t lib_bytes;                 /* what the library takes at heap_a's head */
+/* the module's parts: its room after the library in heap_a, the module's
+ * id (header 0x0C) a part must name, what the module may do; the part in the room */
+#if defined(IC_ICM4) && defined(IC_PARTS)
+static uint32_t part_base, part_room, mod_owner, mod_perms, mod_far_delta;
+static volatile uint32_t part_n, part_stop;
+static const uint32_t *volatile part_fn;
+static char part_name[13];
+static volatile uint32_t file_lock;        /* read_file's buffers: the loader's thread or a module's */
+#endif
 #ifdef IC_ICM4
 #define MAX_LIB_EXPORTS 64u
 static const uint32_t *lib_fn;             /* the library's export table (in heap_a), lib_n entries */
@@ -128,9 +139,12 @@ static void sync_caches(uint32_t a, uint32_t end)
     __asm__ volatile("isb" ::: "memory");
 }
 
+static uint32_t reading_part;              /* ic_part_load: a part refused is not the loader's state */
 static int32_t fail(int32_t why, const char *what)
 {
     ic_log(what);
+    if (reading_part)
+        return why;                            /* ic_part_load logs "loader.part_refused" */
     ic_log_u32("loader.refused", (uint32_t)-why);
     ic__loader_state = why;
     return why;
@@ -208,14 +222,34 @@ static const char *mods_path(const char *name)
 static uint8_t scratch[512];
 static void call_in_tick(uint32_t fn);
 static void lib_out(void);
+#if defined(IC_ICM4) && defined(IC_PARTS)
+static void part_out(void);
+#endif
 static int32_t read_file(const char *name, uint8_t *head, int install, int lib);
 static int32_t read_module(const char *name, uint8_t *head, int install)
 {
     return read_file(name, head, install, 0);
 }
 
-/* lib: a library file (PERM_LIB), checked against the head of heap_a instead of the module area */
+/* lib: 1 a library file (PERM_LIB), checked against the head of heap_a instead of the module area;
+ * 2 a part of the module in RAM (PERM_PART), into its room. One reader at a time: the loader's thread
+ * and a module's thread (ic_part_load) share the buffers below. */
+#if defined(IC_ICM4) && defined(IC_PARTS)
+static int32_t read_file_one(const char *name, uint8_t *head, int install, int lib);
 static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
+{
+    while (__atomic_exchange_n(&file_lock, 1u, __ATOMIC_ACQUIRE))
+        ic_sleep_ms(5);
+    int32_t r = read_file_one(name, head, install, lib);
+    __atomic_store_n(&file_lock, 0u, __ATOMIC_RELEASE);
+    return r;
+}
+
+static int32_t read_file_one(const char *name, uint8_t *head, int install, int lib)
+#else
+#define PARTS_OFF 1                                /* no parts in this build: lib is 0 or 1 */
+static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
+#endif
 {
     const char *path = mods_path(name);
     ic_log(path);
@@ -243,15 +277,27 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
     uint32_t link = base, nimports = rd32(head + 0x10), nrelocs = rd32(head + 0x14);
     uint32_t far_link = rd32(head + 0x80);
     uint32_t lib_exp = rd32(head + 0x84), lib_nexp = rd32(head + 0x88);   /* a library's export table */
-    /* the module goes to the module area, a library to the head of heap_a, wherever it was linked */
+    /* the module goes to the module area, a library to the head of heap_a, a part to its module's
+     * room, wherever it was linked */
+#ifdef PARTS_OFF
     base = lib ? ic__heap_lib_base() : IC_LOADER_BASE;
     uint32_t room = lib ? ic__heap_lib_room() : IC_LOADER_END - base;
+#else
+    base = lib == 1 ? ic__heap_lib_base() : lib == 2 ? part_base : IC_LOADER_BASE;
+    uint32_t room = lib == 1 ? ic__heap_lib_room() : lib == 2 ? part_room : IC_LOADER_END - base;
+#endif
     if (rd32(head) != MAGIC || rd32(head + 4) != FORMAT)
         why = -6, what = "loader.not_a_module";
     else if (!(rd32(head + 8) & IC_MODEL_BIT))
         why = -22, what = "loader.other_radio";
-    else if (!!(perms & PERM_LIB) != !!lib || (lib && (LIB_OF(perms) || far)) || (!lib && (lib_exp || lib_nexp)))
+    else if (!!(perms & PERM_LIB) != (lib == 1) || !!(perms & PERM_PART) != (lib == 2)
+             || (lib == 1 && (LIB_OF(perms) || far)) || (!lib && (lib_exp || lib_nexp)))
         why = -6, what = "loader.not_a_module";
+#ifndef PARTS_OFF
+    else if (lib == 2 && (!mod_owner || rd32(head + 12) != mod_owner || far || nhooks
+                          || LIB_OF(perms) != LIB_OF(mod_perms) || ((perms & 1u) && !(mod_perms & 1u))))
+        why = -24, what = "loader.not_its_part";       /* another module's, or asks for more than its module */
+#endif
     else if (image > room || bss > room - image || (link & 3u))
         why = -9, what = "loader.does_not_fit";
     else if (!lib && LIB_OF(perms) > ic__lib_count)
@@ -352,7 +398,7 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
                 uint32_t v = from_lib ? (id < lib_n ? lib_fn[id] : 0) : (id < IC_NEXPORTS ? ic__exports[id] : 0);
                 if (!v && optional && !from_lib)           /* not on this radio: returns -1 / reads zeros */
                     v = add ? (uint32_t)absent_data : (uint32_t)absent_function;
-                if (off > image - 4u || image < 4u || (from_lib && (lib || add)))
+                if (off > image - 4u || image < 4u || (from_lib && (lib == 1 || add)))
                     bad = bad ? bad : -10;
                 else if (from_lib && !install)
                     ;                                      /* checked when it is put in, after its library */
@@ -370,8 +416,16 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
                 k += 4u;
             } else {
                 uint32_t e = rd32(scratch + k), off = e >> 4, kind = e & 15u;
-                uint32_t d = (kind & 1u) ? far_delta : delta;
-                if (off > image - 4u || image < 4u || kind > 5u || ((kind & 1u) && !far))
+                /* kind | 8: a part's word into its module (| 1: the module's variables at the top of heap_a) */
+#ifdef PARTS_OFF
+                uint32_t owner = 0, d = (kind & 1u) ? far_delta : delta;
+#else
+                uint32_t owner = kind & 8u;
+                uint32_t d = owner ? ((kind & 1u) ? mod_far_delta : ic__mod_delta) : (kind & 1u) ? far_delta : delta;
+                kind &= 7u;
+#endif
+                if (off > image - 4u || image < 4u || kind > 5u || (owner && lib != 2)
+                    || ((kind & 1u) && !owner && !far))
                     bad = bad ? bad : -10;
                 else if (kind >= 4u)
                     movt_at = off + 1u, movt_d = d;        /* applied with the next word */
@@ -430,8 +484,19 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
     for (uint32_t i = 0; i < bss; i++)
         dst[image + i] = 0;
     sync_caches(base, base + image + bss);
+#ifndef PARTS_OFF
+    if (lib == 2) {                                        /* a part: its export table, its stop */
+        part_stop = stop;
+        part_n = lib_nexp;
+        __asm__ volatile("dmb" ::: "memory");
+        part_fn = lib_nexp ? (const uint32_t *)(lib_exp + delta) : 0;
+        ic_log_u32("loader.part", image + bss);
+        return 0;
+    }
+#endif
     if (lib) {                                             /* heap_a's head: ic_alloc starts after it */
-        ic__heap_lib_set(image + bss);
+        lib_bytes = (image + bss + 7u) & ~7u;          /* as heap_lib keeps it (runtime.c) */
+        ic__heap_lib_set(lib_bytes);
         lib_stop = stop;
 #ifdef IC_ICM4
         lib_fn = lib_nexp ? (const uint32_t *)(lib_exp + delta) : 0;   /* moved with the library */
@@ -450,6 +515,21 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
         ic_log_u32("loader.library", image + bss);
         return 0;
     }
+#ifndef PARTS_OFF
+    /* its parts' room, after the library (header 0x8C); ic_alloc's heap_a starts after it */
+    uint32_t want_room = (rd32(head + 0x8C) + 63u) & ~63u;
+    uint32_t room_at = want_room ? (lib_bytes + 63u) & ~63u : lib_bytes;   /* the room 64-byte aligned */
+    if (want_room && room_at + want_room > ic__heap_lib_room())
+        return fail(-9, "loader.no_part_room");
+    part_base = ic__heap_lib_base() + room_at;
+    part_room = want_room;
+    ic__heap_lib_set(room_at + want_room);
+    mod_owner = want_room ? rd32(head + 12) : 0;
+    mod_perms = perms;
+    mod_far_delta = far_delta;
+    part_fn = 0;
+    part_n = part_stop = 0;
+#endif
     ic__heap_far_set(far);                                 /* zeroed; ic_alloc's heap_a ends below them */
     ic__module_begin();                                    /* threads started from now on are the module's */
     in_ram_entry = entry;
@@ -535,6 +615,11 @@ static int take_out(void)
         ic_log("loader.hook_busy");                        /* never written over while code may run there */
         return 0;
     }
+#ifndef PARTS_OFF
+    part_out();
+    mod_owner = 0;
+    part_room = 0;
+#endif
     ic__module_end();
     lib_out();                                             /* after the module's heap is given back */
     in_ram_entry = in_ram_stop = 0;
@@ -640,13 +725,29 @@ static int make_list(int tries)
     return 1;
 }
 
+#ifndef PARTS_OFF
+/* the part in the room taken out: its stop first (from the caller: a module's thread, or the loader's
+ * after the module's stop); its functions answer 0 from then on */
+static void part_out(void)
+{
+    uint32_t stop = part_stop;
+    part_fn = 0;
+    part_n = 0;
+    part_stop = 0;
+    part_name[0] = 0;
+    __asm__ volatile("dmb" ::: "memory");
+    if (stop)
+        ((void (*)(void))stop)();
+}
+#endif
+
 static void lib_out(void)
 {
     for (uint32_t i = 0; i < IC_LOADER_NHOOKS; i++)
         ic__lib_slots[i] = 0;
     __asm__ volatile("dmb" ::: "memory");
     ic__heap_lib_set(0);
-    lib_loaded = lib_stop = 0;
+    lib_loaded = lib_stop = lib_bytes = 0;
 #ifdef IC_ICM4
     lib_fn = 0;
     lib_n = 0;
@@ -768,18 +869,13 @@ static void swap_to(uint32_t i)
     ic__launcher_banner_off();
 }
 
-static void loader(void *arg)
+/* ACTIVE.TXT: one name of the list, loaded now (not started). Missing,
+ * empty, unreadable, or naming a file that is not in the list (absent on
+ * the card, or refused by the checks above): nothing is loaded, and the
+ * log says which. At power-on (and, on a radio whose switch-off only sleeps,
+ * at each switch-on: see power_tick) */
+static void load_active(void)
 {
-    (void)arg;
-    ic__loader_state = 1;
-    if (!ic__overlay_ready())
-        ic_overlay_open(0, 272);                           /* the resident part's, for every module */
-    ic__text_reserve();
-    int listed = make_list(60);                            /* up to 30 s for the card */
-    /* ACTIVE.TXT: one name of the list, loaded now (not started). Missing,
-     * empty, unreadable, or naming a file that is not in the list (absent on
-     * the card, or refused by the checks above): nothing is loaded, and the
-     * log says which. */
     char text[40], name[13];
     int n_active = ic__sd_count ? read_line_file(IC_SD_ROOT "MODS\\ACTIVE.TXT", text, sizeof text) : -1;
     if (ic__sd_count && n_active < 0)
@@ -808,10 +904,51 @@ static void loader(void *arg)
                 ic_log("loader.active_not_listed");
         }
     }
+}
+
+#ifdef IC_RADIO_POWER
+/* The IC-7300's switch-off is a sleep: the program, and the module in RAM, go on at the
+ * switch-on where they were (the owner on a radio, 2026-12-21: "アプリ起動して電源落として、
+ * 再度電源入れるとアプリが起動したままだけどなんで?"). The IC-705's switch-off is a real one, and
+ * its switch-on starts with no module and ACTIVE.TXT's loaded. The same here: at the switch-off
+ * the module is stopped and taken out; at the switch-on ACTIVE.TXT's is loaded (not started). */
+static volatile uint32_t power_ask;               /* 1: switched off, take the module out; 2: on again */
+static uint32_t power_was = 1u, power_ms;
+#endif
+
+static void loader(void *arg)
+{
+    (void)arg;
+    ic__loader_state = 1;
+    if (!ic__overlay_ready())
+        ic_overlay_open(0, 272);                           /* the resident part's, for every module */
+    ic__text_reserve();
+    int listed = make_list(60);                            /* up to 30 s for the card */
+    load_active();
     if (ic__loader_state == 1)
         ic__loader_state = 0;
     uint32_t idle = 0;
     for (;;) {
+#ifdef IC_RADIO_POWER
+        if (power_ask == 1u) {
+            power_ask = 0;
+            chosen = -1;                                   /* a choice made before the switch-off is dropped */
+            if (ic__sd_loaded >= 0 || lib_loaded) {
+                ic_log("loader.power_off");
+                ic__loader_busy = 1;
+                take_out();
+                ic__loader_busy = 0;
+                ic__launcher_banner_off();
+            }
+            while (*(volatile uint8_t *)IC_RADIO_POWER == IC_RADIO_POWER_OFF)
+                ic_sleep_ms(50);                           /* asleep: the switch-on wakes this */
+            if (ic__sd_loaded < 0 && !area_locked) {
+                ic_log("loader.power_on");
+                load_active();
+            }
+            continue;
+        }
+#endif
         int32_t i = chosen;
         if (i < 0) {
             /* no LIST.TXT at power-on (the card was out, seen on the radio
@@ -849,6 +986,53 @@ void ic__loader_choose(uint32_t i)
         chosen = (int32_t)i;
 }
 
+#ifndef PARTS_OFF
+/* permission "parts": the module in RAM reads one of its parts into its
+ * room, from its own thread (the card is read here, and waited for). The part in the room before is
+ * taken out first, its stop called. The loader's state (the launcher's) is left as it was. */
+int ic_part_load(const char *file)
+{
+    if (!file || !part_room || !mod_owner || ic__sd_loaded < 0 || ic__module_stopping)
+        return -1;
+    if (part_n) {
+        const char *a = part_name, *b = file;
+        while (*a && (*a | 0x20) == (*b | 0x20))
+            a++, b++;
+        if (!*a && !*b)
+            return 0;                                      /* in already */
+    }
+    part_out();
+    uint8_t head[HEAD];
+    while (__atomic_exchange_n(&file_lock, 1u, __ATOMIC_ACQUIRE))
+        ic_sleep_ms(5);
+    reading_part = 1;
+    int32_t r = read_file_one(file, head, 1, 2);
+    reading_part = 0;
+    __atomic_store_n(&file_lock, 0u, __ATOMIC_RELEASE);
+    if (r) {
+        part_out();                                        /* half read: nothing of it is called */
+        ic_log_u32("loader.part_refused", (uint32_t)-r);
+        return r;
+    }
+    uint32_t i = 0;
+    for (; file[i] && i < sizeof part_name - 1u; i++)
+        part_name[i] = file[i];
+    part_name[i] = 0;
+    return 0;
+}
+
+void ic_part_unload(void)
+{
+    part_out();
+}
+
+void *ic_part_fn(uint32_t n)
+{
+    const uint32_t *t = part_fn;
+    return t && n < part_n ? (void *)t[n] : 0;
+}
+#endif
+
 /* the resident part's ui.tick: start the loader once; run what it asks */
 void ic__loader_tick(void)
 {
@@ -861,5 +1045,16 @@ void ic__loader_tick(void)
         f();
         call_now = 0;
     }
+#ifdef IC_RADIO_POWER
+    /* the switch-off seen (the UI loop goes on about 0.5 s into it), or, if that was missed,
+     * the switch-on: the millisecond counter stops while the radio is off, so a gap of 3 s
+     * between two ui.ticks (every 20 ms or so) is a switch-off and on */
+    uint32_t pw = *(volatile uint8_t *)IC_RADIO_POWER;
+    uint32_t ms = *(volatile uint32_t *)IC_MS_COUNTER;
+    if ((pw == IC_RADIO_POWER_OFF && power_was != IC_RADIO_POWER_OFF) || (power_ms && ms - power_ms >= 3000u))
+        power_ask = 1u;
+    power_was = pw;
+    power_ms = ms ? ms : 1u;
+#endif
 }
 #endif

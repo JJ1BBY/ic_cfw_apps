@@ -1,0 +1,41 @@
+[module]
+models = ["ic705", "ic7300"]   # one file for both
+id = "org.ic705cleanroom.partdemo"
+name = "部品の読み込み（見本）"
+short = "PARTDEMO"
+version = "0.1.0"
+authors = ["ic705-cleanroom contributors"]
+license = "MIT"
+description = "動いている途中で部品（.ICP）を読み込む見本。作業スレッドが部品 A を読み、その関数を呼び、部品 B に差し替え、外す。部品は、モジュールの関数と変数（heap_a の上の端の変数も）、SDK の関数、モジュールのライブラリ（AFSK）の関数を使う。結果はログに出す。"
+sdk = ">=0.2, <0.3"
+
+[firmware]
+supports = ["705-1.40-J"]
+
+[hooks]
+"ui.tick" = "on_tick"
+
+[resources]
+code_bytes = 2048
+ram_bytes = 1024
+variables = "heap"                        # its zeroed variables at the top of heap_a (part B writes one)
+
+[depends]
+libraries = ["afsk"]                      # part B calls the library's aprs_fcs
+
+[permissions]
+list = ["thread", "log", "parts", "afsk"]
+
+[parts]
+room = 2048
+
+[[part]]
+file = "PDEMOA"
+sources = ["parts/a.c"]
+exports = ["pa_value", "pa_call"]
+stop = "pa_stop"
+
+[[part]]
+file = "PDEMOB"
+sources = ["parts/b.c"]
+exports = ["pb_value", "pb_fcs"]

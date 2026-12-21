@@ -637,7 +637,11 @@ int ic__cw_ready(void)
 {
 #ifdef IC_CW_STATE
     const volatile uint8_t *vfo;
+#ifdef IC_CW_VFO_SELECT
     vfo = (const volatile uint8_t *)IC_CW_VFO_TABLE + 7u * ((*(const volatile uint8_t *)IC_CW_VFO_SELECT >> 1) & 1u);
+#else
+    vfo = (const volatile uint8_t *)IC_CW_VFO_TABLE;  /* the IC-7300: one entry, the VFO in use */
+#endif
     return !((vfo[0xE] & 1u) || ((uint32_t (*)(uint32_t))IC_CW_MODE_KIND)(vfo[0xF] >> 4) != 1u
              || *(const volatile uint8_t *)IC_CW_BREAKIN == 0);
 #else
@@ -702,7 +706,13 @@ uint32_t ic_cw_wpm(void)
 #ifdef IC_CW_STATE
     if (*(const volatile uint16_t *)(IC_CW_STATE + 0x16u) == 0)
         return 0;                                     /* the firmware's own division would divide by 0 */
+#ifdef IC_CW_WPM
     return ((uint32_t (*)(void))IC_CW_WPM)();
+#else
+    /* the IC-7300 has no such function: the IC-705's is 120000 / (50 * dot), its dot is set
+     * from the KEY SPEED the same way on both (102000 / (7 * speed + 255)) */
+    return (2400u / *(const volatile uint16_t *)(IC_CW_STATE + 0x16u)) & 0xFFu;
+#endif
 #else
     return 0;
 #endif
@@ -1179,7 +1189,7 @@ int ic__touch_skip(void)
  * after the 1 minute set). The SDK tells the firmware "an operation happened" as its own key
  * handler does (profile [ui] activity: the time since the last operation back to 0).
  * At most once every 50 key scans while a finger stays down. */
-static uint32_t activity_at __attribute__((unused));   /* unused without [ui] activity (IC-7300) */
+static uint32_t activity_at __attribute__((unused));   /* unused without [ui] activity */
 
 static void ic__activity(int edge)
 {
@@ -1397,6 +1407,29 @@ uint32_t ic__key_keep(uint32_t in, uint32_t out)
     return in;
 }
 
+/* the dials' steps are "used" before the firmware sees them while a module holds the input: the
+ * counts copied into the program's copy of the table, which it compares them with (no copy for the
+ * AF knob). After every touch reading, and (profile hook dial.hide) right before the firmware's MAIN
+ * and MULTI dial handlers: its UI loop runs them before it reads the touch, so a step that came
+ * between the reading and those handlers moved the frequency (on a radio, 2026-12-21: MULTI turned
+ * while mahjong held the input moved the cursor and the frequency) */
+void ic__dial_hide(void)
+{
+#ifdef IC_DIAL_MAIN_AT
+    if (!ic__input_grab || ic__screen_asleep())
+        return;
+    if (*(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT != *(volatile uint8_t *)IC_DIAL_MAIN_AT
+        || *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) != *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u)
+        || *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT != *(volatile uint8_t *)IC_DIAL_PBT_AT
+        || *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT != *(volatile uint8_t *)IC_DIAL_MULTI_AT)
+        ic__activity(1);
+    *(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT = *(volatile uint8_t *)IC_DIAL_MAIN_AT;
+    *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) = *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u);
+    *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT = *(volatile uint8_t *)IC_DIAL_PBT_AT;
+    *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT = *(volatile uint8_t *)IC_DIAL_MULTI_AT;
+#endif
+}
+
 /* after the touch hook's handlers: x, y are where the firmware's reading put the position */
 void ic__touch_after2(uint32_t xp, uint32_t yp)
 {
@@ -1429,19 +1462,7 @@ void ic__touch_after2(uint32_t xp, uint32_t yp)
         ic__activity(!latch);
         latch = 1;
     }
-#ifdef IC_DIAL_MAIN_AT
-    /* the dials' steps are "used" before the firmware's UI loop sees them: the counts copied into
-     * the program's copy of the table, which it compares them with (no copy for the AF knob) */
-    if (*(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT != *(volatile uint8_t *)IC_DIAL_MAIN_AT
-        || *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) != *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u)
-        || *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT != *(volatile uint8_t *)IC_DIAL_PBT_AT
-        || *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT != *(volatile uint8_t *)IC_DIAL_MULTI_AT)
-        ic__activity(1);
-    *(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT = *(volatile uint8_t *)IC_DIAL_MAIN_AT;
-    *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) = *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u);
-    *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT = *(volatile uint8_t *)IC_DIAL_PBT_AT;
-    *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT = *(volatile uint8_t *)IC_DIAL_MULTI_AT;
-#endif
+    ic__dial_hide();
     *(volatile uint16_t *)xp = 9999;
     *(volatile uint16_t *)yp = 9999;
 }

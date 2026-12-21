@@ -32,7 +32,14 @@ class ModError(Exception):
 
 
 def bl_target(word: int, at: int) -> int | None:
-    """Target of an ARM `BL imm` (condition AL) at `at`, else None."""
+    """Target of an ARM `BL imm` (condition AL) at `at`, else None. An ARM `BLX imm` (to Thumb code)
+    gives its target with bit 0 set, as a site's `original` names a Thumb function (the IC-7300's
+    capture read waits in vgFinish, called so)."""
+    if word & 0xFE000000 == 0xFA000000:
+        imm = word & 0xFFFFFF
+        if imm & 0x800000:
+            imm -= 1 << 24
+        return ((at + 8 + (imm << 2) + ((word >> 23) & 2)) | 1) & 0xFFFFFFFF
     if word & 0xFF000000 != 0xEB000000:
         return None
     imm = word & 0xFFFFFF

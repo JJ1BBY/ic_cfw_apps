@@ -105,3 +105,6 @@
 100 __aeabi_idivmod
 101 ic_my_call
 102 ic_has
+103 ic_part_load
+104 ic_part_unload
+105 ic_part_fn

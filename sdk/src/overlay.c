@@ -157,7 +157,22 @@ void ic__ov_capture(void)
             const uint32_t r = ((c >> 16 & 0xFFu) * (a + (a >> 7)) + (d >> 8 & 0xFFu) * k) >> 8;
             row[x] = b << 24 | g << 16 | r << 8 | (d & 0xFFu);
         }
+#ifdef IC_HEAP_B_CACHED
+        /* out of the data cache into the RAM: the IC-7300's firmware drops the buffer from the
+         * cache right after (0x20080308), which would lose what is only in the cache (the
+         * IC-705's capture is written without this, and its resident part has no room to spare) */
+        for (uint32_t a = (uint32_t)row & ~31u; a < (uint32_t)(row + W); a += 32u)
+            __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(a) : "memory");   /* DCCMVAC */
+        __asm__ volatile("dsb" ::: "memory");
+        if (ic__l2c_on())
+            for (uint32_t a = (uint32_t)row & ~31u; a < (uint32_t)(row + W); a += 32u)
+                ic__l2c_clean_line(a);
+#endif
     }
+#ifdef IC_HEAP_B_CACHED
+    if (ic__l2c_on())
+        ic__l2c_sync();
+#endif
     ic__overlay_captured++;
 }
 #endif

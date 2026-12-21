@@ -35,7 +35,15 @@
  *                    held here.
  *   IC_SS_DONE_FLAG  a byte the firmware's own update sets after it writes the
  *                    mark; then the next switch-off resets the CPU through the
- *                    loader (the IC-7300's "off" is a sleep, not a reset).
+ *                    loader (the IC-7300's "off" is a sleep, not a reset). Set as
+ *                    the update does; but the resident part does not wait for
+ *                    the switch-off: once the record is written it resets the CPU
+ *                    by the watchdog itself, as the firmware's update restarts the
+ *                    radio when it is done (the manual: "自動的に再起動"). On a
+ *                    radio (1.43B.08, 2026-12-21) the switch-off after a switch
+ *                    stayed on its "power off" message: the watchdog reset of the
+ *                    sleep loop (0x20029A9C) did not come [G: the clock it counts
+ *                    is slowed or stopped in the sleep; the emulator does not slow it].
  *   IC_SS_REARM_MS   the radio's "off" keeps the resident part in RAM: when
  *                    ui.tick has not run for this long (the UI loop stops while
  *                    the radio is off), the next tick is taken as the first
@@ -378,6 +386,23 @@ static void finish(uint32_t result, uint32_t state)
         ic__ss_log = 1;
 }
 
+#ifdef IC_SS_DONE_FLAG
+/* The watchdog reset, as the firmware's own (0x20052D48, its restart after an update; RZ/A1H
+ * manual 12): interrupts off, WRCSR RSTE = 1, WTCNT near the end, WTCSR watchdog mode and count.
+ * The loader then starts the side the mark names. */
+volatile uint32_t ic__ss_restarts;                /* the emulator's tests: the reset was asked */
+static void restart_now(void)
+{
+    ic__ss_restarts++;
+    __asm__ volatile("cpsid i" ::: "memory");
+    *(volatile uint16_t *)0xFCFE0004u = 0x5A5Fu;  /* WRCSR: reset on overflow */
+    *(volatile uint16_t *)0xFCFE0002u = 0x5AFEu;  /* WTCNT */
+    *(volatile uint16_t *)0xFCFE0000u = 0xA57Fu;  /* WTCSR: watchdog mode, counting */
+    for (;;)
+        ;
+}
+#endif
+
 /* Returns nonzero when the modules must not run (a switch was made). */
 int ic__core_tick(uint32_t ticks)
 {
@@ -411,6 +436,17 @@ int ic__core_tick(uint32_t ticks)
         if (!ic_thread_start(log_thread, 0, 2048))
             ic__ss_log = 4;
     }
+#ifdef IC_SS_DONE_FLAG
+    if (ic__ss_state == 2 && ic__ss_log >= 3) {    /* switched, the record written (or given up) */
+        /* 1.5 s more: the card's file system writes it out after the close (the emulator,
+         * 2026-12-21: reset at once, the SWITCHED line was not on the card) */
+        static uint32_t written_at;
+        if (!written_at)
+            written_at = t ? t : 1u;
+        else if (t - written_at >= 1500u)
+            restart_now();
+    }
+#endif
     if (ic__ss_state == 0) {                      /* the first scan */
         ic__ss_t0 = t;
         ic__ss_on_a = *(volatile uint8_t *)IC_SS_SIDE_FLAG;

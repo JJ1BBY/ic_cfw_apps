@@ -37,7 +37,7 @@ heap_b = [0x20700000, 0x20740000]
 [sdk]
 icm = 4
 lacks = ["net", "gps.read", "dv.read", "borrow.picture"]
-# ic_touch_inject is there but always refuses (0): no touch is given to the program here
+# ic_touch_inject: only where [[touch_targets]] allows (the mode list's return button)
 lacks_functions = []
 # the SD card's folder for the SDK's files (the module files, settings), the owner's choice
 # (2026-12-18); a module's own "C:\IC-705\..." path is read as
@@ -49,6 +49,44 @@ sd_root = "C:\\IC-7300\\"
 [overlay]
 color = true
 buffer = 0x20740000
+
+# The firmware's text (the IC-705's [text]):
+# - the EGL / OpenVG calls (Thumb: odd addresses): the same bytes as the IC-705's, each 0x163B68
+#   below it [V: the first 16-64 bytes alike, one place only];
+# - draw 0x200AEF8C (ARM): it calls the colour (0x2007B37C) and draw (0x2007B8A4) steps whose bytes
+#   are the IC-705's, the firmware's text part (0x200AC804, the IC-705's 0x20142698) calls it last,
+#   and it calls width (0x200AEDEC) twice as the IC-705's does [V disassembly]. The same arguments
+#   as the IC-705's, but it draws into the current EGL surface: the layer (< 10) only picks an
+#   origin from a table (0x20335D64; layer 0 is (0, 272), y counted down). So the SDK makes its
+#   work surface current itself and clears it with vgClear (vg_clear) instead of lending a layer;
+# - display: the EGL display handle (the layer bind 0x20079AA4 reads it);
+# - wake_flag / wake: the UI task's request for a frame (0x200375F8 stores 2 there, then
+#   0x2007EDE4 releases the display task's semaphore), as the IC-705's 0x2008F700.
+# - font_cache: the 3 fonts the firmware keeps ready, 12-byte entries {font, -, size u16, ...}
+#   (0x200AE3C4 looks the font and size up there; the objects at 0x2040BFEC + 0x2214 n, the 4th the
+#   one loaded for any other size). A string in one of those 3 was drawn with the ready font and
+#   never reached the work surface [V emulator: the launcher's title at size 14 gave 0 pixels, at 15
+#   it was drawn]; the SDK makes the entries match nothing while it draws, and puts them back.
+[text]
+font_cache = 0x2039068C
+draw = 0x200AEF8C
+width = 0x200AEDEC
+choose_config = 0x200FEEA5
+image = 0x200FF39D
+surface = 0x200FEF43
+get_surface = 0x200FF16F
+get_context = 0x200FF151
+make_current = 0x200FF12B
+query_surface = 0x200FEF89
+finish = 0x200FF629
+getfv = 0x200FF739
+setfv = 0x200FF68B
+geti = 0x200FF6F9
+seti = 0x200FF66B
+vg_clear = 0x200FFAC7
+display = 0x203904DC
+wake_flag = 0x2039064C
+wake = 0x2007EDE4
 
 # The key scan (0x2002FBEC): from the front unit's status table (bytes 13-17, a bit a key position),
 # the position's code from the program's table; returns the code (0 = none) at the press, as the
@@ -89,6 +127,30 @@ permissions = ["ui.input"]
 at = 0x20064978
 original = 0x200640E4
 context = "task"
+
+# The dials while a module holds the input: the UI loop (0x20052F10..)
+# runs the dial handlers (MAIN 0x200189E8 every third pass, then MULTI 0x20018ED0, PBT 0x200194A0)
+# before the key scan and the touch reading, where the SDK used the steps; a step between the
+# reading and the handlers was the firmware's (on a radio: MULTI moved the frequency under mahjong).
+# The SDK uses the steps right before the MAIN and MULTI handlers too (the PBT ones follow MULTI's).
+[sites.dial_main]
+at = 0x20052F20
+original = 0x200189E8
+context = "task"
+
+[sites.dial_multi]
+at = 0x20052F24
+original = 0x20018ED0
+context = "task"
+
+[hooks."dial.hide"]
+site = ["dial_main", "dial_multi"]
+kind = "before"
+signature = "void (void)"
+description = "Before the firmware's MAIN and MULTI dial handlers: while a module holds the input the SDK uses the dials' steps first (sdk/src/runtime.c ic__dial_hide)."
+permissions = ["ui.input"]
+before_call = "ic__dial_hide"
+always = true
 
 [sites.touch_lift]
 at = 0x20041E60
@@ -290,6 +352,16 @@ mode = 0x203DF214
 # (also at 0x2039DC14 and in the screens' copies); this one sits with the settings, as the mode does.
 # Read by ic_my_call (its first 8 characters) [V emulator 2026-12-20]. Read only.
 my_call = 0x203DE53C
+# the CW pitch in Hz (16 bit; MULTI > CW PITCH in CW): found by RAM comparison in the emulator, 600 ->
+# 610 -> 620 Hz changed it and 7 other copies with it; this one sits with the settings, 0x200 after
+# my_call (also at 0x2039DE14, 0x200 after the call sign's other copy) [V emulator 2026-12-21].
+# Read by ic_cw_pitch_hz (AICW). Read only.
+cw_pitch = 0x203DE73C
+# the power state: 2 = switched off (the program sleeps in RAM, it is not reset), 1 = on [V emulator].
+# The loader takes the module out at the switch-off and loads ACTIVE.TXT's at the switch-on, as the
+# IC-705's real switch-off and on do.
+power = 0x2039030F
+power_off = 2
 # the transmit state machine (0 = receiving, 3 = transmitting) [V; emulator]
 tx_state = 0x203903F0
 # The radio's own "may transmit now" judgement: ARM, no arguments, 1 = may not, 0 = may. It starts
@@ -353,6 +425,14 @@ when_value = 0xFE00
 [ui]
 mode_list = 0x20390364
 mode_list_open = 0xFE00
+# The screen saver (the IC-705's [ui] activity): idle is the time since the last operation (16 bit,
+# +1 every 0.1 s by 0x200633F0..0x200633FC, the IC-705's 0x20105B70: the same bytes); activity
+# (0x20037AD0) sets it to 0 through 0x20037A8C, wakes the screen when the saver is on and then sends
+# the notice 4, as the IC-705's 0x20090630. The firmware calls it from the MAIN, MULTI and PBT dial
+# handlers (0x20017658, 0x20018F3C, 0x200194EC) [V disassembly]. The SDK calls it while a module holds
+# the input.
+activity = 0x20037AD0
+idle = 0x203FC646
 
 # display.flip: the IC-7300 does not change screen buffers as the IC-705 does
 # (the IC-705's place has the same code here, 0x20071948, but it was never called at start-up or with
@@ -363,6 +443,54 @@ mode_list_open = 0xFE00
 # holds the frame just put on the screen [V emulator 2026-12-20: 23 frames at start-up, none in 3 s
 # with nothing changing, 2 as the mode list opens, the second one showing it; and the frame after EXIT
 # showing it closed]. The modules only read it (where the radio draws), as on the IC-705.
+# The screen capture (SET > Function > Screen Capture [POWER] SW, the
+# IC-705's [capture]): 0x20080290 reads the GPU's surface into the capture buffer (0x200802FC:
+# vgReadPixels 0x20100007, stride 0x780, format 0x80, 480 x 272, the bottom row first, as the
+# IC-705's), waits for it (0x20080300: vgFinish 0x200FF629), drops the buffer from the data cache,
+# then sets the flag the capture task (0x200AA3DC, the IC-705's 0x20131828: the same bytes) waits
+# for (0x203901ED = 1). The task packs the pixels (0x200AA300, the IC-705's 0x2013174C) from the
+# buffer that 0x200A9BF8 gives [V disassembly]. The hook runs after the wait; the SDK writes its
+# blend back to the RAM, as the firmware drops the cache next.
+# The radio's own CW keyer (the IC-705's [cw_keyer]):
+# ic_cw_send appends text to the keyer's character queue and starts it, as the firmware's CI-V
+# "send CW text" handler (0x2000CD48, the IC-705's 0x2001FB0C) does; the keyer keys with its own
+# speed, break-in and checks. Nothing here writes a setting or a frequency [V disassembly: the
+# handler's literals in the same order as the IC-705's: K + 6, K + 5, the ring, K + 4, K + 7; the
+# ring's wrap at 0x41 (0x2000CDDC); start / stop_fifo / stop_memory / mode_kind have the
+# IC-705's bytes but for branch targets and literals, and use the same K].
+#   state K 0x203900CC (the IC-705's 0x20380234; its +0x16 dot set by 0x2001F640 from the KEY
+#     SPEED as 102000 / (7 * speed + 255), as the IC-705's 0x20060420)
+#   ring 0x2039E5D4 (0x41 bytes)
+#   no wpm function here: the SDK divides 2400 by the dot, as the IC-705's 0x20060448 does
+#   breakin: 0 off, 1 BKIN, 2 F-BKIN [V emulator: FUNCTION > BKIN 0 -> 1 -> 2 -> 0; a copy at 0x2039D853]
+#   vfo_table: the IC-7300 has one entry for the VFO in use (0x203DEEB8: +0xA bit 0 a flag, +0xB
+#     high nibble the mode, the handler's check); given 0xE before it, so that +0xE / +0xF are
+#     those bytes as in the IC-705's 7-byte entries; no vfo_select
+[cw_keyer]
+state = 0x203900CC
+ring = 0x2039E5D4
+start = 0x2001F608
+stop_fifo = 0x2001E850
+stop_memory = 0x2001EDA8
+breakin = 0x203DE17B
+vfo_table = 0x203DEEB4
+mode_kind = 0x200130A0
+
+[sites.capture_read]
+at = 0x20080300
+original = 0x200FF629
+context = "task"
+
+[hooks."screen.capture"]
+site = "capture_read"
+kind = "after"
+signature = "void (void)"
+description = "A screen capture was just read into the capture buffer (480 x 272, 4 bytes a pixel, 0xBBGGRRxx, the bottom row first) and is not yet written: the SDK blends its overlay in here."
+permissions = ["ui.draw"]
+
+[capture]
+buffer = 0x20508360
+
 [sites.display]
 at = 0x2007EF1C
 original = 0x20079AA4

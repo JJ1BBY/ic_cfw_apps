@@ -13,3 +13,4 @@
 10 picture.guard
 11 gps.nmea
 12 dv.slowdata
+13 dial.hide

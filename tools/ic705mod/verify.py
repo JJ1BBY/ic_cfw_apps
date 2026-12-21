@@ -130,6 +130,10 @@ def _icm_checks(out: Path, report: dict, ctx: dict | None = None) -> list[Check]
     sp = report["split"]
     mods = report.get("sd_modules", [])
     files = sorted(f.name for f in sdir.glob("*.ICM"))
+    parts_on_card = sorted(f.name for f in sdir.glob("*.ICP"))
+    parts_reported = sorted(p["file"] for m in mods for p in (m.get("parts") or []))
+    checks.append(Check("カードの部品（ICP）が報告書のモジュールの部品と同じ", parts_on_card == parts_reported,
+                        f"カード {parts_on_card}、報告書 {parts_reported}"))
     listed = [n for n in (sdir / "LIST.TXT").read_text(encoding="ascii").split() if n]
     checks.append(Check("LIST.TXT がカードの ICM を全部、1 回ずつ挙げる", sorted(listed) == files
                         and len(set(listed)) == len(listed), f"LIST.TXT {listed}、ファイル {files}"))
@@ -160,6 +164,20 @@ def _icm_checks(out: Path, report: dict, ctx: dict | None = None) -> list[Check]
         fmt, = struct.unpack_from("<I", data, 4)
         if fmt == 4:
             checks += _icm4_checks(name, data, base, sp, key, prof)
+            # its parts: each file as the loader checks it for this module
+            owner, = struct.unpack_from("<I", data, 12)
+            room, = struct.unpack_from("<I", data, 0x8C)
+            far, = struct.unpack_from("<I", data, 0x7C)
+            pts = m.get("parts") or []
+            checks.append(Check(f"{name}：部品の置き場が報告書と同じ", room == m.get("parts_room", 0)
+                                and (owner != 0) == bool(pts), f"{room} B、部品 {len(pts)}"))
+            for pt in pts:
+                pdata = (sdir / pt["file"]).read_bytes() if (sdir / pt["file"]).exists() else b""
+                checks.append(Check(f"{pt['file']}：ハッシュが報告書と一致",
+                                    hashlib.sha256(pdata).hexdigest() == pt["sha256"]))
+                if pdata:
+                    checks += _icm4_checks(pt["file"], pdata, base, sp, key, prof,
+                                           part=(owner, room, far, struct.unpack_from("<I", data, 44)[0]))
             continue
         mbase, isize, bss, hlen, nent, pw = struct.unpack_from("<6I", data, 0x18)
         entry, crc, stop, order = struct.unpack_from("<4I", data, 0x30)
@@ -195,9 +213,10 @@ def _icm_checks(out: Path, report: dict, ctx: dict | None = None) -> list[Check]
     return checks
 
 
-def _icm4_checks(name: str, data: bytes, base: int, sp: dict, key: bytes, prof) -> list[Check]:
+def _icm4_checks(name: str, data: bytes, base: int, sp: dict, key: bytes, prof, part=None) -> list[Check]:
     """A module file of format 4: what the loader (loader.c, IC_ICM4)
-    refuses a file for, checked here on the PC."""
+    refuses a file for, checked here on the PC. part = (its module's 0x0C, its room, whether the module
+    has variables at the top of heap_a, the module's permission word): a part file."""
     import hmac
     import struct
     import zlib
@@ -227,8 +246,17 @@ def _icm4_checks(name: str, data: bytes, base: int, sp: dict, key: bytes, prof) 
     model = H.model_of(prof) if prof is not None else None
     checks.append(Check(f"{name}：この機種のためのもの", model is not None and bool(bits & S.MODEL_BITS[model.id]),
                         f"機種のビット {bits:#x}"))
-    checks.append(Check(f"{name}：モジュールの領域に収まる", isize + bss <= sp["module_area"],
-                        f"{isize + bss} / {sp['module_area']} B"))
+    if part:
+        owner, room, mfar, mpw = part
+        checks.append(Check(f"{name}：部品の置き場に収まる", isize + bss <= room, f"{isize + bss} / {room} B"))
+        checks.append(Check(f"{name}：このモジュールの部品で、モジュールより多くを求めない",
+                            bool(pw & S.PERM_PART) and not pw & S.PERM_LIB and _ == owner and owner != 0
+                            and nent == 0 and far == 0 and (pw >> 8) & 0xFF == (mpw >> 8) & 0xFF
+                            and not (pw & 1 and not mpw & 1),
+                            f"印 {pw:#x}、持ち主 {_:#x} / {owner:#x}、フック {nent}"))
+    else:
+        checks.append(Check(f"{name}：モジュールの領域に収まる", isize + bss <= sp["module_area"],
+                            f"{isize + bss} / {sp['module_area']} B"))
     checks.append(Check(f"{name}：送信の範囲の印がない（tx.range）", not pw & 0x80000000))
     bad = []
     inside = lambda fn: link <= fn & ~1 < link + isize       # noqa: E731
@@ -250,7 +278,9 @@ def _icm4_checks(name: str, data: bytes, base: int, sp: dict, key: bytes, prof) 
     k = 0
     while k < len(rel):
         off, kind = rel[k] >> 4, rel[k] & 15
-        if off + 4 > isize or kind > 5 or (kind & 1 and not far):
+        own = kind & S.REL_OWNER
+        kind &= 7
+        if off + 4 > isize or kind > 5 or (own and not part) or (kind & 1 and not (part[2] if own else far)):
             bad.append(f"再配置 {k} が範囲の外")
             break
         k += 2 if kind >= 4 else 1
