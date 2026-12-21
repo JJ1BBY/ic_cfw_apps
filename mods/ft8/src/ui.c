@@ -815,14 +815,11 @@ void on_flip(const uint32_t *next)
      * be shown (RGB565, 960 bytes a line): a few points in each row of 24 */
     if (launched && !ic_ui_mode_list_open()) {
         const uint16_t *fb = (const uint16_t *)*next;
+        const uint16_t bg = ic_screen_background(fb);   /* black, or the IC-7300's blue (display type B) */
         uint32_t busy = 0;
         /* only the part that is empty on the main screen: a taller band lies over the meter on purpose */
         for (uint32_t y = BAND_FREE_TOP + 4u; y < BAND_TOP + BAND_H && !busy; y += 24u)
-            for (uint32_t x = 4u; x < 480u; x += 16u)
-                if (fb[y * 480u + x]) {
-                    busy = 1;
-                    break;
-                }
+            busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
         if (busy != radio_busy) {
             radio_busy = busy;
             dirty = 1;

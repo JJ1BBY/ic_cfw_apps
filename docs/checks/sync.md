@@ -11,6 +11,7 @@
 | 2026-12-20 12:3x | e37149a（PR #20：IC-7300 で MSK144・METEOR・FT8 を動かす口） | 公開する道のファイル 11 個を当てた（core/models.toml、core/profiles/7300-1.43.toml、mods/ft8・meteor・msk144、sdk/src/runtime.c、tools/ic705mod/harness.py・split.py、tests/test_ic705mod.py）。当たらなかった 5 か所（notes への参照を外した行の近く）は手で当てた。新しい行の notes への参照を外した。設定ファイルの、持ち主の取扱説明書のファイルの置き場所を言い換えた。AICW の設定、notes/、エミュレーターの試験（emu_unicorn/）は取り込まない。README の IC-7300 の表と組み立ての例を直した |
 | 2026-12-20 16:0x | e2592aa（PR #21：IC-7300 の版の表示、プリセットと［FT8］ボタン、本体のコールサイン、麻雀の FM の卓だけ） | 公開する道のファイル 7 個を当てた（core/models.toml、core/profiles/7300-1.43.toml、mods/ft8 の 2 つ、mods/mahjong の 2 つ、sdk/src/runtime.c）。当たらなかった 5 か所（notes への参照を外した行の近く）は手で当てた。新しい行の notes への参照を外した。版の表示の照合を、IC-705 と同じく番地だけにした（命令の文を入れない）。README の FT8 と MAHJONG の IC-7300 の項を直した |
 | 2026-12-20 18:4x | 8e27fcb（PR #22〜#24：カードの組の記録、emu_unicorn の試験のファイル 3 つのライセンスの印） | 変わった 4 つのファイル（notes/hardware-checklist.md、emu_unicorn/emutests の 3 つ）は、どれもここに入れていない道のもの。当てるものはない |
+| 2026-12-21 11:0x | dbaa20a（PR #25：帯を出すかの判定を、画面の背景の色と比べる。IC-7300 の表示タイプ B（青い背景）で帯が出なかった） | 公開する道のファイル 6 個を当てた（sdk/include/ic705.h、mods/ft8・meteor・msk144・acars・aprs）。すべてそのまま当たった。新しい行に notes への参照はない。AICW・AICW TEST（ここにない）と notes/ は取り込まない |
 
 b4ed1c8 の時点で、公開するファイル 293 個を main と比べた：同じ 140、コメントと notes への参照だけ違う 122、公開のために変えた 21（S2〜S5 の直し：DAT の扱い、印、版の表示、ライセンス、データの道具のフォルダー、試験）、ここで新しく足した 10。
 
@@ -33,3 +34,8 @@ e2592aa の取り込みで確かめたこと（2026-12-20）：
 - 組み立てた物：IC-7300 と IC-705 の FT8・MAHJONG・METEOR・MSK144 の組（同じ鍵、同じ DAT）。.ICM、AFSK.ICL、LIST.TXT、part_a はバイトまで同じ。常駐部（program、flash、mod.dat）は、版の文字の組み立てごとの 4 桁（`dev.xxxx`）の 2 バイトだけ違う。
 - 道具の試験：92 項目合格。
 - IC-7300 の試験（クリーンルームの emu_unicorn/emutests、取り込んだ中身と同じ main）：test_res7300 6、test_side7300 1、test_apps7300 5、test_afsk7300 4 が合格。公開のエミュレーターでの verify は、今回は流していない。
+
+dbaa20a の取り込みで確かめたこと（2026-12-21）：
+- 組み立てた物：IC-7300 の FT8・MAHJONG・METEOR・MSK144 の組と、IC-705 の FT8・MAHJONG・METEOR・MSK144・ACARS・APRS の組（同じ鍵、同じ DAT）。.ICM と AFSK.ICL は、クリーンルームのカードの組（1.43B.09、1.40B.09）とバイトまで同じ。LIST.TXT は入れたアプリの数が違うので違う。
+- 道具の試験：92 項目合格。
+- 公開のエミュレーターでの verify は、今回は流していない。

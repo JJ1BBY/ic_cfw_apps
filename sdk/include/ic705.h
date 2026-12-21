@@ -221,6 +221,26 @@ uint32_t ic_screen_print(uint32_t x, uint32_t y, const char *s, uint32_t scale, 
  * is about to show; 0 = every buffer seen again */
 void ic_screen_use(uint32_t buffer);
 
+/* Reading the frame the hook "display.flip" passes (RGB565, 480 x 272, 960
+ * bytes a line): where the radio draws. "Nothing" is the screen's background,
+ * which is not always black: the IC-7300's display type B (SET > Display >
+ * Display type) fills it with one blue (on a radio 2026-12-21: the modules
+ * that tested for 0 took the whole screen for drawn and never showed their
+ * band). The background is the bottom-left pixel, which the radio's main
+ * screen leaves empty on both radios. */
+static inline uint16_t ic_screen_background(const uint16_t *frame)
+{
+    return frame[271u * 480u];
+}
+/* does the radio draw anything in row y (every 16th pixel from x 4)? */
+static inline int ic_screen_row_drawn(const uint16_t *frame, uint32_t y, uint16_t background)
+{
+    for (uint32_t x = 4u; x < 480u; x += 16u)
+        if (frame[y * 480u + x] != background)
+            return 1;
+    return 0;
+}
+
 /* permission "time.read": the radio's clock, local time (UTC plus the radio's
  * time-zone setting), set from GPS when there is a fix. The second changes
  * once a second; FT8/FT4 slot boundaries can use it because time zones here

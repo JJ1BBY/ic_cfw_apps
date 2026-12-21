@@ -603,13 +603,10 @@ void on_flip(const uint32_t *next)
     if (!acars_on || acars_page || !next || !*next || ic_ui_mode_list_open())
         return;
     const uint16_t *fb = (const uint16_t *)*next;
+    const uint16_t bg = ic_screen_background(fb);   /* black, or a blue display type */
     uint32_t busy = 0;
     for (uint32_t y = UI_TOP + 4u; y < 272u && !busy; y += 24u)
-        for (uint32_t x = 4u; x < 480u; x += 16u)
-            if (fb[y * 480u + x]) {
-                busy = 1;
-                break;
-            }
+        busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
     acars_hidden = busy;
 }
 
