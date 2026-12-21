@@ -25,19 +25,19 @@ English: [README.md](README.md)
 
 | アプリ | フォルダー | IC-705 | IC-7300 | 送信 |
 | --- | --- | --- | --- | --- |
-| FT8 / FT4 | `mods/ft8` | ○ | ○（※） | する（FT8/FT4 の音） |
-| ACARS RX List | `mods/acars` | ○ | ― | しない |
-| 位置表示（GEOLOC） | `mods/geoloc` | ○ | ― | しない |
-| APRS RX | `mods/aprs` | ○ | ― | する（ビーコン） |
-| APRS IGATE | `mods/aprsigate` | ○ | ― | しない |
-| APRS MSG | `mods/aprsmsg` | ○ | ― | する（メッセージ、ビーコン） |
-| APRS PLUS | `mods/aprsplus` | ○ | ― | する（ビーコン、メッセージ） |
-| METEOR（流星群） | `mods/meteor` | ○ | ○（※） | しない |
-| MSK144 RX | `mods/msk144` | ○ | ○ | しない |
-| MAHJONG（4 人麻雀） | `mods/mahjong` | ○ | ○（※） | する（卓のやり取り、DV か FM） |
+| [FT8 / FT4](https://github.com/JJ1BBY/ic_cfw_apps/wiki/FT8) | `mods/ft8` | ○ | ○（※） | する（FT8/FT4 の音） |
+| [ACARS RX List](https://github.com/JJ1BBY/ic_cfw_apps/wiki/ACARS) | `mods/acars` | ○ | ― | しない |
+| [位置表示（GEOLOC）](https://github.com/JJ1BBY/ic_cfw_apps/wiki/GEOLOC) | `mods/geoloc` | ○ | ― | しない |
+| [APRS RX](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS) | `mods/aprs` | ○ | ― | する（ビーコン） |
+| [APRS IGATE](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS) | `mods/aprsigate` | ○ | ― | しない |
+| [APRS MSG](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS) | `mods/aprsmsg` | ○ | ― | する（メッセージ、ビーコン） |
+| [APRS PLUS](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS) | `mods/aprsplus` | ○ | ― | する（ビーコン、メッセージ） |
+| [METEOR（流星群）](https://github.com/JJ1BBY/ic_cfw_apps/wiki/METEOR) | `mods/meteor` | ○ | ○（※） | しない |
+| [MSK144 RX](https://github.com/JJ1BBY/ic_cfw_apps/wiki/MSK144) | `mods/msk144` | ○ | ○ | しない |
+| [MAHJONG（4 人麻雀）](https://github.com/JJ1BBY/ic_cfw_apps/wiki/MAHJONG) | `mods/mahjong` | ○ | ○（※） | する（卓のやり取り、DV か FM） |
 | SDK の見本 | `mods/examples/*` | ○ | ― | 見本による |
 
-各アプリの画面と操作方法は、[Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) にあります（日本語と英語。画面は IC-705 のエミュレーターで撮ったもの）。
+アプリの名前から、そのアプリの Wiki のページに飛べます。各アプリの画面と操作方法は、[Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) にあります（日本語と英語。画面は IC-705 のエミュレーターで撮ったもの）。
 
 - APRS の 4 つと、FM の卓の MAHJONG は、共通の部品 `AFSK.ICL`（`libs/afsk`）を使います。組み立てると、モジュールと一緒にできます。
 - アプリのファイル（`.ICM`）は、どの機種にも同じ形です。MAHJONG、MSK144、METEOR は、IC-705 用に組み立てたファイルが、IC-7300 でもそのまま動きます。
@@ -163,7 +163,7 @@ IC-705 の組み立ては、書き込む前に、エミュレーターで起動�
 2. POWER を押したまま電源を入れ、画面が出てから約 3 秒後に離します（電源を入れてから 30 秒より前に離してください。押したままの時間が長すぎると、キーと見なしません）。
 3. 電源を入れ直すと、もう一方の面（純正の面）で起動します。
 
-- **この戻し方は、実機ではまだ確かめていません**（エミュレーターでだけ確かめました）。戻れなかったときは、SD カードを抜いて電源を入れると、アプリは読み込まれず、本体と常駐部だけが動きます。
+- この戻し方は、実機で確かめました（IC-705、IC-7300）。もし戻れなかったときは、SD カードを抜いて電源を入れると、アプリは読み込まれず、本体と常駐部だけが動きます。
 - 改造の面に戻るには、5 章と同じく、純正の面からもう一度改造の DAT で更新します。
 
 ## 7. エミュレーターで動かす
@@ -259,8 +259,10 @@ cd ..\ic705-emulator
 
 - 空のフォルダーで、2〜4 章と 7 章、docs/data.md の手順を書いたとおりに流しました（[docs/checks/clean-run.md](docs/checks/clean-run.md)）。IC-705 の検査（verify）は 91 項目すべて合格。IC-7300 は、改造の DAT で起動し、常駐部が動くことまで。
 
+実機で確かめたこと（作者の無線機、2026-12-22 まで）：
+- POWER の長押しで純正の面に戻ること（IC-705、IC-7300）。
+- IC-7300 で、改造の DAT で起動して常駐部が動き、カードから MAHJONG を選んで動かせること。
+
 確かめていないこと：
-- POWER の長押しで純正の面に戻ること（実機）。IC-7300 の常駐部は、実機ではまだ一度も動かしていません。
-- IC-7300 で、カードから MAHJONG を選んで動かすこと（公開のエミュレーターでは、ウィンドウの操作が要るため）。
 - `pip install`（空のフォルダーの確かめでは、同じ版のパッケージが入った環境を使いました）。
 - Windows 以外の OS。

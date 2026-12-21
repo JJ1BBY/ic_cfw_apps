@@ -32,19 +32,19 @@ original side with a long press of POWER (section 6).
 
 | App | Folder | IC-705 | IC-7300 | Transmits |
 | --- | --- | --- | --- | --- |
-| FT8 / FT4 | `mods/ft8` | yes | yes (*) | yes (FT8/FT4 audio) |
-| ACARS RX List | `mods/acars` | yes | – | no |
-| Position display (GEOLOC) | `mods/geoloc` | yes | – | no |
-| APRS RX | `mods/aprs` | yes | – | yes (beacons) |
-| APRS IGATE | `mods/aprsigate` | yes | – | no |
-| APRS MSG | `mods/aprsmsg` | yes | – | yes (messages, beacons) |
-| APRS PLUS | `mods/aprsplus` | yes | – | yes (beacons, messages) |
-| METEOR (meteor showers) | `mods/meteor` | yes | yes (*) | no |
-| MSK144 RX | `mods/msk144` | yes | yes | no |
-| MAHJONG (four-player mahjong) | `mods/mahjong` | yes | yes (*) | yes (the table's lines, DV or FM) |
+| [FT8 / FT4](https://github.com/JJ1BBY/ic_cfw_apps/wiki/FT8#user-content-english) | `mods/ft8` | yes | yes (*) | yes (FT8/FT4 audio) |
+| [ACARS RX List](https://github.com/JJ1BBY/ic_cfw_apps/wiki/ACARS#user-content-english) | `mods/acars` | yes | – | no |
+| [Position display (GEOLOC)](https://github.com/JJ1BBY/ic_cfw_apps/wiki/GEOLOC#user-content-english) | `mods/geoloc` | yes | – | no |
+| [APRS RX](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS#user-content-english) | `mods/aprs` | yes | – | yes (beacons) |
+| [APRS IGATE](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS#user-content-english) | `mods/aprsigate` | yes | – | no |
+| [APRS MSG](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS#user-content-english) | `mods/aprsmsg` | yes | – | yes (messages, beacons) |
+| [APRS PLUS](https://github.com/JJ1BBY/ic_cfw_apps/wiki/APRS#user-content-english) | `mods/aprsplus` | yes | – | yes (beacons, messages) |
+| [METEOR (meteor showers)](https://github.com/JJ1BBY/ic_cfw_apps/wiki/METEOR#user-content-english) | `mods/meteor` | yes | yes (*) | no |
+| [MSK144 RX](https://github.com/JJ1BBY/ic_cfw_apps/wiki/MSK144#user-content-english) | `mods/msk144` | yes | yes | no |
+| [MAHJONG (four-player mahjong)](https://github.com/JJ1BBY/ic_cfw_apps/wiki/MAHJONG#user-content-english) | `mods/mahjong` | yes | yes (*) | yes (the table's lines, DV or FM) |
 | SDK examples | `mods/examples/*` | yes | – | depends on the example |
 
-Screens and how to use each app: see the [Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) (in English and Japanese; the screens were taken in the IC-705 emulator).
+An app's name links to its Wiki page. Screens and how to use each app: see the [Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) (in English and Japanese; the screens were taken in the IC-705 emulator).
 
 - The four APRS apps and MAHJONG's FM table use a shared part, `AFSK.ICL` (`libs/afsk`). It is built
   with the modules.
@@ -197,7 +197,7 @@ While the modified side runs:
    seconds of switching on: held longer, it is not taken as the key).
 3. Switch on again: the radio starts on the other side (the original side).
 
-- **This has not been tried on a radio yet** (only in the emulator). If it does not work: switch off,
+- This has been checked on a radio (IC-705 and IC-7300). If it ever does not work: switch off,
   take the SD card out and switch on; no app is loaded, and only the radio and the resident part run.
 - To return to the modified side, update with the modified DAT again from the original side (section 5).
 
@@ -317,10 +317,11 @@ Checked (2026-12-20):
   ([docs/checks/clean-run.md](docs/checks/clean-run.md)). The IC-705 checks (verify): 91 of 91. The
   IC-7300: the modified DAT starts and its resident part runs.
 
+Checked on a radio (the author's radios, up to 2026-12-22):
+- Going back to the original side with a long press of POWER (IC-705 and IC-7300).
+- The IC-7300 starts with the modified DAT, its resident part runs, and MAHJONG can be chosen from the
+  card and run.
+
 Not checked:
-- Going back to the original side with POWER (on a radio). The IC-7300's resident part has not run on a
-  radio yet.
-- Choosing and running MAHJONG from the card on the IC-7300 (the public emulator needs its window for
-  that).
 - `pip install` (the run from an empty folder used an environment with the same package versions).
 - Other operating systems than Windows.
