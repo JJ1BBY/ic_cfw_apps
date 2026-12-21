@@ -1050,33 +1050,38 @@ static void set_msg(const char *a, const char *b)
 }
 
 /* ---- the call prompt (and the choice of kan) ---- */
-static void popt_label(const mj_action *a, char *o)
+/* the word on a button, and the tiles it calls (ids, 0..2; a chi's two from the hand, which the
+ * engine lists lower first, mj_game.c): the tiles are drawn at the button's right end as small
+ * pictures, not as letters ("P" for the white dragon was not understood) */
+static int popt_label(int i, char *o, int *t)
 {
-    char t[3];
-    char *p;
-    int lo, hi;
+    const mj_action *a = &popt[i];
+    const char *w = "\266\335";                         /* a kan */
+    int n = 1;
+    t[0] = a->tile;
     switch (a->type) {
-    case MJ_A_PASS: put_s(o, prompt_kan ? "CANCEL" : "PASS"); return;
-    case MJ_A_RON: put_s(o, "\333\335"); return;
-    case MJ_A_PON: p = put_s(o, "\316\337\335 "); tile_text(MJ_KIND(a->tile), t); put_s(p, t); return;
-    case MJ_A_MINKAN: case MJ_A_KAKAN: p = put_s(o, "\266\335 "); tile_text(MJ_KIND(a->tile), t); put_s(p, t); return;
-    case MJ_A_ANKAN: p = put_s(o, "\266\335 "); tile_text(a->t1, t); put_s(p, t); return;
-    case MJ_A_CHI:
-        lo = MJ_KIND(a->t1) < MJ_KIND(a->t2) ? MJ_KIND(a->t1) : MJ_KIND(a->t2);
-        hi = MJ_KIND(a->t1) < MJ_KIND(a->t2) ? MJ_KIND(a->t2) : MJ_KIND(a->t1);
-        p = put_s(o, "\301\260 ");
-        tile_text(lo, t); p = put_s(p, t);
-        tile_text(hi, t); put_s(p, t);
-        return;
-    default: put_s(o, "?");
+    case MJ_A_RON: w = "\333\335"; n = 0; break;
+    case MJ_A_PON: w = "\316\337\335"; break;
+    case MJ_A_ANKAN: t[0] = a->t1 << 2; break;
+    case MJ_A_MINKAN: case MJ_A_KAKAN: break;
+    case MJ_A_CHI: w = "\301\260"; t[0] = a->t1; t[1] = a->t2; n = 2; break;
+    default: w = prompt_kan ? "CANCEL" : "PASS"; n = 0;   /* MJ_A_PASS, the only other one offered */
     }
+    put_s(o, w);
+    return n;
+}
+/* the tiles (river size, 1 apart), their right end at x */
+static void popt_draw(const int *t, int n, int x, int y)
+{
+    int j;
+    for (j = 0; j < n; j++) draw_tile(x - (n - j) * (RW + 1), y, t[j], 0);
 }
 
 static int popt_w(int i)
 {
     char b[16];
-    popt_label(&popt[i], b);
-    return text_w(b, 1) + 12;
+    int t[2], n = popt_label(i, b, t);
+    return text_w(b, 1) + n * (RW + 1) + 14;
 }
 
 static void popt_rect(int i, int *x, int *y)
@@ -1109,12 +1114,13 @@ static void draw_prompt_half(void)
         draw_tile(46, HAND_Y_HALF, g.last_tile, 2);
     }
     for (i = 0; i < npopt; i++) {
-        int w = popt_w(i);
+        int w = popt_w(i), t[2], n;
         popt_rect(i, &x, &y);
-        popt_label(&popt[i], b);
+        n = popt_label(i, b, t);
         rec(x, y, w, 28);
         ic_gfx_rrect((uint32_t)x, (uint32_t)y, (uint32_t)w, 28, 3, C_BTN, C_BTN, C_BTN_EDGE);
         raw_text(x + 6, y + 10, b, 1, C_TEXT);
+        popt_draw(t, n, x + w - 6, y + 5);
         if (i == prompt_focus) frame2(x - 2, y - 2, w + 4, 32, C_FOCUS);
     }
     popt_rect(npopt - 1, &x, &y);
@@ -1138,9 +1144,11 @@ static void draw_prompt(void)
         draw_tile(380, 54, g.last_tile, 1);
     }
     for (i = 0; i < npopt; i++) {
+        int t[2], n;
         popt_rect(i, &x, &y);
-        popt_label(&popt[i], b);
+        n = popt_label(i, b, t);
         button(x, y, 120, 26, b, i == prompt_focus);
+        popt_draw(t, n, x + 114, y + 4);
     }
     popt_rect(npopt - 1, &x, &y);
     mj_pass_xy = (uint32_t)(x + 60) << 16 | (uint32_t)(y + 13);
