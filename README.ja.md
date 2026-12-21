@@ -37,7 +37,7 @@ English: [README.md](README.md)
 | MAHJONG（4 人麻雀） | `mods/mahjong` | ○ | ○（※） | する（卓のやり取り、DV か FM） |
 | SDK の見本 | `mods/examples/*` | ○ | ― | 見本による |
 
-各アプリの画面と操作方法は、[Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) にあります（画面は IC-705 のエミュレーターで撮ったもの）。
+各アプリの画面と操作方法は、[Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) にあります（日本語と英語。画面は IC-705 のエミュレーターで撮ったもの）。
 
 - APRS の 4 つと、FM の卓の MAHJONG は、共通の部品 `AFSK.ICL`（`libs/afsk`）を使います。組み立てると、モジュールと一緒にできます。
 - アプリのファイル（`.ICM`）は、どの機種にも同じ形です。MAHJONG、MSK144、METEOR は、IC-705 用に組み立てたファイルが、IC-7300 でもそのまま動きます。

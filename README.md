@@ -44,7 +44,7 @@ original side with a long press of POWER (section 6).
 | MAHJONG (four-player mahjong) | `mods/mahjong` | yes | yes (*) | yes (the table's lines, DV or FM) |
 | SDK examples | `mods/examples/*` | yes | – | depends on the example |
 
-Screens and how to use each app: see the [Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) (in Japanese; the screens were taken in the IC-705 emulator).
+Screens and how to use each app: see the [Wiki](https://github.com/JJ1BBY/ic_cfw_apps/wiki) (in English and Japanese; the screens were taken in the IC-705 emulator).
 
 - The four APRS apps and MAHJONG's FM table use a shared part, `AFSK.ICL` (`libs/afsk`). It is built
   with the modules.
