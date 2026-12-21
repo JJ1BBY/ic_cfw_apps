@@ -15,8 +15,8 @@ This project is not affiliated with Icom Inc. It contains no Icom firmware ([NOT
   is for each user to judge and act on.
 - That judgement and those procedures are outside the scope of this project. This project gives no
   advice on them and takes no responsibility for them.
-- Run a modified firmware only on your own radio, with the original firmware you obtained yourself, at
-  your own risk.
+- Run a modified firmware with the original firmware you obtained yourself, at your own risk, on your own
+  radio or on the emulator. The emulator lets you try it without writing anything to a radio (section 7).
 - On transmitting, read section 8.
 
 ## 1. What it does
