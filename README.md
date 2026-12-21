@@ -200,6 +200,9 @@ While the modified side runs:
 - This has been checked on a radio (IC-705 and IC-7300). If it ever does not work: switch off,
   take the SD card out and switch on; no app is loaded, and only the radio and the resident part run.
 - To return to the modified side, update with the modified DAT again from the original side (section 5).
+  The boot loader (the program that picks a side at start-up) is the original one, and the original side
+  has no long press, so there is no way to switch from the original side to the modified side: you need
+  to update with the modified DAT again.
 
 ## 7. Run in the emulator
 
