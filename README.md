@@ -61,7 +61,6 @@ An app's name links to its Wiki page. Screens and how to use each app: see the [
   - MAHJONG: the IC-7300 has no DV, so the table is FM only (the menu says FM TABLE). The call sign is the
     radio's SET > Display > Call sign; when that is empty, `call=` in `MAHJONG.SET`.
   - METEOR: the IC-7300 has no GPS; the position comes from the app's settings (latitude, longitude).
-- AICW is not in this repository.
 - Versions: the IC-705's Japanese 1.40 and the IC-7300's 1.43. Other versions are not built (the tool
   stops).
 
