@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic7300", "ic9700"]
 id = "org.ic705cleanroom.rx-level"
 name = "受信の音の大きさ（見本）"
 version = "0.1.0"

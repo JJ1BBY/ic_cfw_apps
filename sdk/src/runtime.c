@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 
 #define LOG_SIZE 2048u
 
@@ -301,6 +302,59 @@ static uint32_t heap_a_start(void)
 }
 
 /* the loader: where a library goes, the room for it, and its bytes (0 = none) */
+#ifdef IC_CODE_HEAP
+/* heap_a cannot hold code here (the IC-9700's SDRAM): libraries and module parts go into a block of the
+ * firmware's own heap, which can (profile [code_heap]). Taken once, when the
+ * first module that needs it comes in, and kept: the firmware takes the heap's lock away as the radio
+ * is switched off, so nothing is given back and nothing is taken unless the radio is on. */
+static uint32_t code_at;
+/* the loader, as a library or a module with parts is put in (not when a file is only checked): 0 = none */
+uint32_t ic__heap_lib_take(void)
+{
+    typedef void (*lock_t)(void);
+    typedef void *(*malloc_t)(uint32_t);
+    uint32_t free = 0, n = 0, p;
+    if (code_at)
+        return code_at;
+    /* near the end of a switch-off the state still says "on" while the lock is gone already (0.2 s); the UI
+     * loop has stopped more than a second before: only while ui.tick goes on */
+    p = ic__ticks;
+    ic_sleep_ms(60);
+    if (ic__ticks == p)
+        return 0;
+    if (*(const volatile uint8_t *)IC_CODE_WHEN_AT != IC_CODE_WHEN || *(const volatile uint8_t *)IC_CODE_READY != 1u)
+        return 0;
+    ((lock_t)IC_CODE_LOCK)();
+    for (const uint32_t *b = *(uint32_t *const *)IC_CODE_FREE_LIST; b && n < 100000u; b = (const uint32_t *)b[1], n++)
+        free += b[0];
+    ((lock_t)IC_CODE_UNLOCK)();
+    if (free < IC_CODE_HEAP + 64u + IC_CODE_RESERVE) {
+        ic_log_u32("sdk.code_heap_refused_free", free);
+        return 0;
+    }
+    p = (uint32_t)((malloc_t)IC_CODE_MALLOC)(IC_CODE_HEAP + 64u);     /* it takes the lock itself */
+    if (p) {
+        code_at = (p + 63u) & ~63u;
+        ic_log_u32("sdk.code_heap", code_at);
+    }
+    return code_at;
+}
+
+uint32_t ic__heap_lib_base(void)
+{
+    return code_at;
+}
+
+uint32_t ic__heap_lib_room(void)
+{
+    return IC_CODE_HEAP;
+}
+
+void ic__heap_lib_set(uint32_t n)
+{
+    (void)n;                                        /* heap_a keeps its whole length */
+}
+#else
 uint32_t ic__heap_lib_base(void)
 {
     return ic__heap_a_floor ? (uint32_t)ic__heap_a_floor : IC_HEAP_A_START;
@@ -317,6 +371,7 @@ void ic__heap_lib_set(uint32_t n)
 {
     heap_lib = (n + 7u) & ~7u;
 }
+#endif
 
 /* a module's zeroed variables at the top of heap_a ([resources] variables = "heap", the SD
  * loader): heap_a ends below them while the module is in */
@@ -540,9 +595,50 @@ int ic_gps_fix(struct ic_gps_fix *f)
     if (f->lat_e7 == 0x7FFFFFFF || f->lon_e7 == 0x7FFFFFFF || (a[8] != 'N' && a[8] != 'S')
         || (a[18] != 'E' && a[18] != 'W'))
         return 0;
+#ifdef IC_GPS_VALID_AT
+    /* a receiver on a cable: the texts stay as they were when it is gone, or when the user chooses another
+     * source. The radio's own mark, and its GPS Select */
+    if (!(*(const volatile uint8_t *)IC_GPS_VALID_AT & IC_GPS_VALID)
+        || *(const volatile uint8_t *)IC_GPS_SELECT_AT != IC_GPS_SELECT) {
+        if (f->mode > 1)
+            f->mode = 1;
+        return 0;
+    }
+#endif
     return f->mode >= 2;
 }
 #endif
+
+int ic_my_position(int32_t *lat_e7, int32_t *lon_e7)
+{
+#ifdef IC_MY_POS
+    /* degrees, minutes x 1000 (the high byte first), 'N' / 'S'; the same for the longitude, 'E' / 'W' */
+    const volatile uint8_t *p = (const volatile uint8_t *)IC_MY_POS;
+    uint8_t a[8];
+    int same = 0;
+    for (int tries = 0; tries < 4 && !same; tries++) {        /* the same twice: not half rewritten */
+        for (int i = 0; i < 8; i++)
+            a[i] = p[i];
+        same = 1;
+        for (int i = 0; i < 8; i++)
+            same &= a[i] == p[i];
+    }
+    uint32_t la = (uint32_t)a[1] << 8 | a[2], lo = (uint32_t)a[5] << 8 | a[6];
+    if (*(const volatile uint8_t *)IC_MY_POS_SELECT != IC_MY_POS_MANUAL || !same || !(a[0] | la | a[4] | lo)
+        || a[0] > 90u || a[4] > 180u || la >= 60000u || lo >= 60000u
+        || (a[3] != 'N' && a[3] != 'S') || (a[7] != 'E' && a[7] != 'W'))
+        return 0;
+    int32_t y = (int32_t)(a[0] * 10000000u + (la * 500u + 1u) / 3u);
+    int32_t x = (int32_t)(a[4] * 10000000u + (lo * 500u + 1u) / 3u);
+    *lat_e7 = a[3] == 'S' ? -y : y;
+    *lon_e7 = a[7] == 'W' ? -x : x;
+    return 1;
+#else
+    (void)lat_e7;
+    (void)lon_e7;
+    return -1;
+#endif
+}
 
 #ifdef IC_RADIO_FREQ
 uint32_t ic_frequency_hz(void)
@@ -550,6 +646,34 @@ uint32_t ic_frequency_hz(void)
     return *(const volatile uint32_t *)IC_RADIO_FREQ;
 }
 #endif
+
+/* where a transmission started now would go out: the radio's own reckoning, the function its "may
+ * transmit" judgement asks (profile [radio] tx_freq: ARM, it only reads). tx_freq_side: the bit that
+ * says which side transmits, the function's argument; tx_freq_bad: a byte a side, not 0 = the duplex
+ * or split sum is out of range, and the function would answer the receive frequency. 0 = not known */
+uint32_t ic_tx_frequency_hz(void)
+{
+#ifdef IC_RADIO_TX_FREQ
+    uint32_t side = 0;
+#ifdef IC_RADIO_TX_FREQ_SIDE
+    side = *(const volatile uint8_t *)IC_RADIO_TX_FREQ_SIDE >> IC_RADIO_TX_FREQ_SIDE_BIT & 1u;
+#endif
+#ifdef IC_RADIO_TX_FREQ_BAD
+    if (((const volatile uint8_t *)IC_RADIO_TX_FREQ_BAD)[side])
+        return 0;
+#endif
+    return ((uint32_t (*)(uint32_t))IC_RADIO_TX_FREQ)(side);
+#else
+    return 0;
+#endif
+}
+
+/* the radio's facts for modules (ic705_radio.h); the table is made at the build (harness.radio_info_source) */
+extern const struct ic_radio_info ic__radio_info;
+const struct ic_radio_info *ic_radio_info(void)
+{
+    return &ic__radio_info;
+}
 
 /* the CW pitch as set on the radio (MULTI > CW PITCH, 300..900 Hz); 0 if this
  * firmware's profile does not give it */
@@ -728,6 +852,15 @@ int ic_cw_breakin(void)
 #endif
 }
 
+int ic_ui_two_bands(void)
+{
+#ifdef IC_UI_TWO_BANDS_AT
+    return (*(const volatile uint8_t *)IC_UI_TWO_BANDS_AT & IC_UI_TWO_BANDS_MASK) != 0u;
+#else
+    return 0;
+#endif
+}
+
 #ifdef IC_UI_MODE_LIST
 int ic_ui_mode_list_open(void)
 {
@@ -747,6 +880,11 @@ static int tune_call(uint32_t fn, const uint8_t *data, uint32_t n)
     uint32_t i, r;
     if (ic_tx_state() != 0)
         return -2;
+#ifdef IC_TUNE_REFUSE_AT
+    /* the command acts on the band operated: SUB (profile [tune] refuse) is not what the SDK reads */
+    if ((*(const volatile uint8_t *)IC_TUNE_REFUSE_AT & IC_TUNE_REFUSE_MASK) == IC_TUNE_REFUSE_VALUE)
+        return -3;
+#endif
     for (i = 0; i < 5u; i++)
         keep[i] = d[i];
     for (i = 0; i < n; i++)
@@ -760,7 +898,7 @@ static int tune_call(uint32_t fn, const uint8_t *data, uint32_t n)
 int ic_radio_tune(uint32_t hz)
 {
     uint8_t b[5];
-    if (hz == 0u || hz > 999999999u)
+    if (hz == 0u)                          /* any 32-bit frequency fits the 10 digits; the radio refuses what it cannot */
         return -1;
     for (uint32_t i = 0; i < 5u; i++) {    /* BCD, the lowest two digits first */
         uint32_t lo = hz % 10u, hi = hz / 10u % 10u;
@@ -782,8 +920,27 @@ int ic_radio_mode(int mode, int filter)
 #endif
 
 #ifdef IC_PRESET_LOAD
+/* The radio reads which preset is in use from its EEPROM only as the PRESET screen opens; until then the
+ * byte is 0, "the first one in use", after every power-on (all three radios in the emulator, 2026-12-25:
+ * FT8 then loaded preset 1 as it ended). So the function that screen calls (profile [preset] list: it reads
+ * the EEPROM into RAM, no more) is called once before the first use. In the UI task, as the screen does; on
+ * a module's thread nothing is read and "none" is the answer until then. */
+static uint32_t preset_known;
+static int preset_list(void)
+{
+    if (!preset_known) {
+        if (ic__in_module_thread())
+            return 0;
+        ((void (*)(void))IC_PRESET_LIST)();
+        preset_known = 1;
+    }
+    return 1;
+}
+
 int ic_preset_active(void)
 {
+    if (!preset_list())
+        return -1;
     uint8_t v = *(const volatile uint8_t *)IC_PRESET_ACTIVE;
     return v == 0xFF ? -1 : (int)v;
 }
@@ -791,7 +948,7 @@ int ic_preset_active(void)
 int ic_preset_load(int n)
 {
     typedef void (*load_t)(void);
-    if (n < 0 || n > 4)
+    if (n < 0 || n > 4 || !preset_list())
         return -1;
     *(volatile uint8_t *)IC_PRESET_SELECT = (uint8_t)n;
     ((load_t)IC_PRESET_LOAD)();
@@ -1334,16 +1491,24 @@ void ic__touch_after(void)
 #ifdef IC_DIAL_MAIN_AT
     if (*(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT != *(volatile uint8_t *)IC_DIAL_MAIN_AT
         || *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) != *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u)
+#ifdef IC_DIAL_SEEN_PBT_AT
         || *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT != *(volatile uint8_t *)IC_DIAL_PBT_AT
+#endif
+#ifdef IC_DIAL_SEEN_AF_AT
         || *(volatile uint8_t *)IC_DIAL_SEEN_AF_AT != *(volatile uint8_t *)IC_DIAL_AF_AT
+#endif
         || *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT != *(volatile uint8_t *)IC_DIAL_MULTI_AT)
         ic__activity(1);                             /* dial steps the module takes */
     /* the dials' steps of this pass are "used" before the firmware's UI loop
      * sees them: copy the counts into its last-handled copies */
     *(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT = *(volatile uint8_t *)IC_DIAL_MAIN_AT;
     *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) = *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u);
+#ifdef IC_DIAL_SEEN_PBT_AT
     *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT = *(volatile uint8_t *)IC_DIAL_PBT_AT;
+#endif
+#ifdef IC_DIAL_SEEN_AF_AT
     *(volatile uint8_t *)IC_DIAL_SEEN_AF_AT = *(volatile uint8_t *)IC_DIAL_AF_AT;
+#endif
     *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT = *(volatile uint8_t *)IC_DIAL_MULTI_AT;
 #endif
     touch_hide();
@@ -1420,12 +1585,16 @@ void ic__dial_hide(void)
         return;
     if (*(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT != *(volatile uint8_t *)IC_DIAL_MAIN_AT
         || *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) != *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u)
+#ifdef IC_DIAL_SEEN_PBT_AT
         || *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT != *(volatile uint8_t *)IC_DIAL_PBT_AT
+#endif
         || *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT != *(volatile uint8_t *)IC_DIAL_MULTI_AT)
         ic__activity(1);
     *(volatile uint8_t *)IC_DIAL_SEEN_MAIN_AT = *(volatile uint8_t *)IC_DIAL_MAIN_AT;
     *(volatile uint8_t *)(IC_DIAL_SEEN_MAIN_AT + 1u) = *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u);
+#ifdef IC_DIAL_SEEN_PBT_AT
     *(volatile uint8_t *)IC_DIAL_SEEN_PBT_AT = *(volatile uint8_t *)IC_DIAL_PBT_AT;
+#endif
     *(volatile uint8_t *)IC_DIAL_SEEN_MULTI_AT = *(volatile uint8_t *)IC_DIAL_MULTI_AT;
 #endif
 }
@@ -1469,15 +1638,20 @@ void ic__touch_after2(uint32_t xp, uint32_t yp)
 #endif
 
 #ifdef IC_DIAL_MAIN_AT
-/* a dial's count now (MAIN 16 bit, the others 8 bit, free-running) */
+/* a dial's count now (MAIN 16 bit, the others 8 bit, free-running); 0, so never a step, for one the
+ * radio does not have (PBT and AF: the profile's [dial] leaves them out) */
 uint32_t ic__dial_count(int which)
 {
     switch (which) {
     case IC_DIAL_MAIN:
         return (uint32_t)*(volatile uint8_t *)IC_DIAL_MAIN_AT << 8 | *(volatile uint8_t *)(IC_DIAL_MAIN_AT + 1u);
     case IC_DIAL_MULTI: return *(volatile uint8_t *)IC_DIAL_MULTI_AT;
+#ifdef IC_DIAL_AF_AT
     case IC_DIAL_AF: return *(volatile uint8_t *)IC_DIAL_AF_AT;
+#endif
+#ifdef IC_DIAL_PBT_AT
     case IC_DIAL_PBT: return *(volatile uint8_t *)IC_DIAL_PBT_AT;
+#endif
     default: return 0;
     }
 }

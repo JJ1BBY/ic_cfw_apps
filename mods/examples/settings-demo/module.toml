@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.settings-demo"
 name = "ランチャーと設定の見本"
 short = "SETDEMO"

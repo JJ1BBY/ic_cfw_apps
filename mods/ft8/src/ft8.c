@@ -468,7 +468,7 @@ static void worker(void *arg)
         /* our own transmission: nothing to hear in this slot, and decoding it
          * (silence: up to 100 false candidates) would take long enough that
          * the start of the next slot falls out of the ring */
-        if (running && ft8_tx_active()) {
+        if (running && ft8_tx_on_air()) {        /* (one that was not sent is heard: near_busy, tx.c) */
             running = 0;
             ic_log("ft8.skip_tx_slot");
         }

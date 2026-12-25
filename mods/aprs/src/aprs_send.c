@@ -5,7 +5,8 @@
  *
  * Safety:
  *  - sending is off at every start (aprs_tx_on is not a setting) and only the owner turns it on;
- *  - only on the first APRS frequency, and set to FM (FIL1) just before (the owner's plan B);
+ *  - only on the first APRS frequency (looked at until the radio keys), and set to FM (FIL1)
+ *    just before (the owner's plan B);
  *  - not with an empty or placeholder call sign, not without a position;
  *  - not while a packet is on the channel: wait until it is clear, give up after 10 s;
  *  - at most one beacon a minute and 30 an hour;
@@ -200,6 +201,13 @@ static void refuse(uint32_t why)
     ic_log_u32("aprs.tx_not_sent", why);
 }
 
+/* the SDK's IC_TX_E_INHIBIT in our words: two bands shown (IC-9700: the SDK sends nothing then), or the
+ * radio's own judgement */
+static uint32_t inhibited(void)
+{
+    return ic_ui_two_bands() ? WHY_TWO_BANDS : WHY_INHIBIT;
+}
+
 static uint32_t sent_last_hour(uint32_t now)
 {
     uint32_t n = 0;
@@ -219,6 +227,8 @@ static uint32_t check(const struct send_in *in)
         return WHY_NOT_READY;
     if (!aprs_tx_call_ok(call))
         return WHY_CALL;
+    if (ic_ui_two_bands())
+        return WHY_TWO_BANDS;                /* the SDK would refuse; a beacon that is due waits for it */
     if (!in->freq_ok)
         return WHY_FREQ;
 #ifdef IC_CFG_MSG
@@ -278,7 +288,7 @@ static void key(const struct send_in *in)
     const int h = ic_afsk_send(&rq);
     if (h <= 0) {
         refuse(h == IC_TX_E_LOCKED ? WHY_LOCKED : h == IC_TX_E_EMPTY ? WHY_NOT_READY
-               : h == IC_TX_E_OTHER || h == IC_TX_E_INHIBIT ? WHY_TX : WHY_FRAME);
+               : h == IC_TX_E_INHIBIT ? inhibited() : h == IC_TX_E_OTHER ? WHY_TX : WHY_FRAME);
         if (h == IC_TX_E_LOCKED) {
             aprs_tx_locked = 1;
             aprs_tx_on = 0;
@@ -321,7 +331,9 @@ static void ended(int st)
     aprs_tx_step = STEP_IDLE;
     if (st == IC_TX_E_BUSY)
         refuse(WHY_BUSY);
-    else if (st == IC_TX_E_OTHER || st == IC_TX_E_INHIBIT || st == IC_TX_E_RADIO)
+    else if (st == IC_TX_E_INHIBIT)
+        refuse(inhibited());
+    else if (st == IC_TX_E_OTHER || st == IC_TX_E_RADIO)
         refuse(WHY_TX);
     else if (st == IC_TX_E_EMPTY)
         refuse(WHY_NOT_READY);
@@ -467,10 +479,16 @@ void send_tick(const struct send_in *in)
         break;
     case STEP_WAIT: {                        /* the SDK waits for a clear channel */
         const int st = ic_tx_state_of(tx_h);
-        if (st == IC_TX_ON)
+        if (st == IC_TX_ON) {
             on_air(in);
-        else if (st != IC_TX_WAITING)
+        } else if (st != IC_TX_WAITING) {
             ended(st);
+        } else if (!in->freq_ok) {           /* the radio left the APRS frequency (the dial, MAIN and SUB */
+            ic_tx_end(tx_h);                 /* exchanged): the waiting request is dropped, never keyed */
+            tx_h = 0;
+            aprs_tx_step = STEP_IDLE;
+            refuse(WHY_FREQ);
+        }
         break;
     }
     case STEP_KEYED: {                       /* on the air: the AFSK part ends it after the sound */
@@ -488,6 +506,8 @@ void send_tick(const struct send_in *in)
             aprs_tx_why = WHY_LOCKED;
             aprs_tx_on = 0;
             ic_log("aprs.tx_watchdog");
+        } else if (st == IC_TX_E_INHIBIT) {
+            refuse(inhibited());             /* dualwatch or satellite put on: the SDK cut it off */
         }
         break;
     }

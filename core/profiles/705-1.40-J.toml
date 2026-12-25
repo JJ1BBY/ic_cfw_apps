@@ -2,7 +2,7 @@
 # Everything here comes from this project's own analysis; it holds
 # addresses and facts only, no bytes of Icom's firmware.
 # Nothing that changes the transmit frequency range (band edges etc.) is ever
-# listed (CLAUDE.md, the user's decision of 2026-11-27). Transmitting with a
+# listed (the owner's decision of 2026-11-27). Transmitting with a
 # modulation such as FT8 is allowed; no transmit hooks are known yet.
 
 [firmware]
@@ -29,7 +29,7 @@ heap_b = [0x209F3400, 0x209FFF00]
 # stayed free in every use tried. ic_fw_alloc() borrows from it: never more
 # than `cap` in all, and only while `reserve` bytes stay free after the request.
 # Module files: format 4, one file for every radio model (the owner,
-# 2026-12-18: "おすすめで", the IC-705's resident part reads format 4 only); --icm 3 builds the old
+# 2026-12-18; the IC-705's resident part reads format 4 only); --icm 3 builds the old
 # format with a resident part that reads it.
 [sdk]
 icm = 4
@@ -44,7 +44,7 @@ cap = 131072
 reserve = 200000
 
 # The GR3 layer in colour (CLUT8, 480 bytes a line) from the firmware heap,
-# kept by the SDK (QUESTIONS "SDK の色の拡張の設計");
+# kept by the SDK;
 # without it, or when the heap cannot give it, the layer stays 2-colour.
 [overlay]
 color = true
@@ -73,6 +73,10 @@ geti = 0x20263261
 seti = 0x202631D3
 context = 0x204CDF94
 layers = 0x2032B968
+# the layer lent to the SDK (the last of 19) and where the context keeps the layers' heights and surfaces
+layer = 18
+heights_at = 0x50
+surfaces_at = 0xF4
 display = 0x20380D5C
 wake_flag = 0x20380C8C
 wake = 0x2013CD80
@@ -237,6 +241,13 @@ tx_state = 0x203809A0
 # found stores only through pointer arguments [G]. The SDK asks it before keying
 # (sdk/src/tx.c); the firmware's own checks on its transmit paths stay as they are.
 tx_check = 0x2002ED98
+# The frequency a transmission would go out on (split and duplex counted), as that judgement asks it
+# (0x2002EC78): ARM, r0 = the side that transmits (0x203E84C0 bit 1), the frequency back; it and what it
+# calls (0x20102020, 0x2002EAFC, 0x2002F168) only read. A byte a side at 0x203806FB is not 0 while the duplex
+# sum is out of range [V disassembly; V emulator: split, duplex, out of range]. Read only.
+tx_freq = 0x201031DC
+tx_freq_side = [0x203E84C0, 1]
+tx_freq_bad = 0x203806FB
 
 # The radio's own CW keyer: ic_cw_send appends text to the
 # keyer's character queue and starts it, as the firmware's CI-V "send CW text"
@@ -306,6 +317,9 @@ active = 0x203E158E
 # settings saved at the load (EEPROM 0xA74A, 41 + 22 + 3 bytes), then the
 # screen is updated
 unload = 0x200CA63C
+# reads the five names and which one is in use from the EEPROM; the PRESET screen calls it as it opens, nothing
+# before does: `active` is 0 until then [V disassembly, emulator 2026-12-25]
+list = 0x200C8854
 
 # Transmit audio (voice TX): while the radio plays a
 # voice-TX memory, 0x20110168 takes 6 samples (8 kHz, 16-bit) at a time from
@@ -345,6 +359,7 @@ state = 0x2038066E
 table = 0x203E0F4E
 rescan = 0x20112C58
 rescan_busy = 0x20112CA0
+wav_rate = 8000                        # the files' sample rate (ic_voice_tx_wav_rate)
 
 # Files on the SD card: the firmware's file requests
 # go to its file-system thread (0x201F22B8 queues a 0x34-byte request and
@@ -604,7 +619,7 @@ info_len = 0x20180E5C       # the length -> mov r3, #length
 # the scans run in the firmware's UI loop and slow down while it is busy (2026-12-09: the count of
 # 8 000 scans did not work on a radio). Not MENU + EXIT: that is the
 # firmware's own touch screen calibration (manual 15-5; 2026-12-03).
-# P8_7 (PWRK in Icom's service manual, as the owner read it, 2026-12-10): on a radio
+# P8_7: on a radio
 # (PINS.TXT 2026-12-10) it stays low while POWER is held from
 # power-on and goes high when it is let go; while running, a press only pulses it. P3_9 (the
 # first choice, from the firmware alone) never moved on the radio.
@@ -635,3 +650,15 @@ context = "task"
 enabled = false
 site = "update_write"
 error = -19
+
+# A module's own button in the mode list (ic705_radio.h ic_mode_button_*; FT8's [FT8]): the empty
+# place right of the first row, in the look of its AM button.
+# Measured on the emulator's screen; from / to / face / cover / text: see sdk/include/ic705_radio.h.
+[mode_button]
+from = [290, 164, 87, 49]
+to = [390, 164]
+face = 305
+cover = [406, 58]
+text = [435, 183]
+hit = [392, 166, 470, 208]
+close = [430, 237]

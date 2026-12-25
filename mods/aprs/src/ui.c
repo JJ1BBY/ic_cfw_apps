@@ -5,6 +5,7 @@
  * (mods/acars/src/ui.c): one part a call, the list hidden when the radio
  * draws there. */
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "aprs_big.h"
 #include "ic705_ui.h"
 #include "ui.h"
@@ -26,6 +27,9 @@ enum { D_FRAME = 1u, D_ROW0 = 2u, D_BOTTOM = 2u << UI_ROWS, D_ALL = (4u << UI_RO
 
 static uint32_t ok, shown, dirty, epoch;
 static uint32_t seen_gen, seen_top, seen_freq, seen_page = 0xFFu, seen_n, seen_dtop, seen_err;
+#ifndef APRS_NET_ONLY
+static uint32_t seen_txf;
+#endif
 static int32_t seen_sel = -2, seen_own[2];
 static uint32_t seen_own_ok = 2u;
 static const struct tab *seen_t = (const struct tab *)1;
@@ -110,7 +114,7 @@ UI_SHARE void side(int up, int down, int back)
 
 void ui_open(void)
 {
-    ok = (uint32_t)ic_overlay_open(0, 272);
+    ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
     ic_log_u32("aprs.colours", ok ? (uint32_t)ic_gfx_colors() : 0u);
 }
 
@@ -137,8 +141,8 @@ static uint32_t num(char *o, uint32_t v)
 static void frame(void)
 {
     aprs_nrects = 0;
-    ic_gfx_fill(0, UI_TOP, 480, UI_H, IC_COL_BG);
-    ic_gfx_fill(0, UI_TOP, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, UI_H, IC_COL_BG);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, 1, IC_COL_FRAME);
     txt(UI_TIME_X, UI_HEAD_Y, "TIME", 1, IC_COL_TEXT_SUB);
     txt(UI_CALL_X, UI_HEAD_Y, "STATION", 1, IC_COL_TEXT_SUB);
     txt(UI_KM_X + 48u - 12u, UI_HEAD_Y, "km", 1, IC_COL_TEXT_SUB);
@@ -162,7 +166,7 @@ static void row(const struct ui_state *s, uint32_t i)
     const uint32_t y = UI_ROW_Y + UI_ROW_H * i;
     const struct tab *t = s->t;
     if (!t) {
-        ic_gfx_fill(0, y, 480, UI_ROW_H, IC_COL_BG);
+        ic_gfx_fill(0, y, IC_SCREEN_W, UI_ROW_H, IC_COL_BG);
         if (i == 0)
             txt(UI_CALL_X, y + 1u, "NO MEMORY", 2, IC_COL_WARN);
         return;
@@ -234,18 +238,20 @@ static void bottom(const struct ui_state *s)
     const struct tab *t = s->t;
     const uint32_t n = t ? t->n : 0u;
     const uint32_t y0 = UI_ROW_Y + UI_ROW_H * UI_ROWS;
-    ic_gfx_fill(0, y0, 480, UI_TOP + UI_H - y0, IC_COL_BG);
+    ic_gfx_fill(0, y0, IC_SCREEN_W, UI_TOP + UI_H - y0, IC_COL_BG);
     btn(UI_DETAIL_X, UI_BOT_Y, UI_DETAIL_W, UI_BOT_H, IC_BTN_DARK, s->sel >= 0 ? IC_STATE_NORMAL : IC_STATE_OFF);
     txt(UI_DETAIL_X + 9u, UI_BOT_Y + 5u, "DETAIL", 2, s->sel >= 0 ? IC_COL_TEXT : IC_COL_TEXT_OFF);
-    char b[17];
+    char b[17], *f = b;
     const uint32_t khz = s->freq_hz / 1000u;
-    b[0] = khz >= 100000u ? (char)('0' + khz / 100000u % 10u) : ' ';
-    two(b + 1, khz / 1000u);
-    b[3] = '.';
-    b[4] = (char)('0' + khz / 100u % 10u);
-    two(b + 5, khz);
-    b[7] = 0;
-    txt(UI_FREQ_X, UI_BOT_Y + 5u, b, 2, IC_COL_TEXT);
+    if (khz >= 1000000u)                     /* "1294.000" */
+        *f++ = (char)('0' + khz / 1000000u % 10u);
+    f[0] = khz >= 100000u ? (char)('0' + khz / 100000u % 10u) : ' ';
+    two(f + 1, khz / 1000u);
+    f[3] = '.';
+    f[4] = (char)('0' + khz / 100u % 10u);
+    two(f + 5, khz);
+    f[7] = 0;
+    txt(khz >= 1000000u ? UI_FREQ4_X : UI_FREQ_X, UI_BOT_Y + 5u, b, 2, IC_COL_TEXT);
 #ifdef APRS_NO_MAP
     /* [MSG]: the messages page; orange while a message to us is not read */
     btn(UI_MAP_X, UI_BOT_Y, UI_MAP_W, UI_BOT_H, IC_BTN_DARK, s->msg_unread ? IC_STATE_ON_ORANGE : IC_STATE_NORMAL);
@@ -348,8 +354,8 @@ static void detail(const struct ui_state *s)
     char b[16];
     aprs_nrects = 0;
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     txt(205, 5, "DETAIL", 2, IC_COL_TEXT);
     if (!s->t || s->sel < 0) {
         side(0, 0, 1);
@@ -391,7 +397,7 @@ static void detail(const struct ui_state *s)
             ui_rec(396, 27, 17, 17);
         }
     }
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     shown = 1;
 }
@@ -430,7 +436,8 @@ static const char *why_text(uint32_t why)
 {
     static const char *const t[] = {"-", "TX IS OFF", "T7 NOT READY", "NO CALL SIGN", "OFF THE APRS FREQUENCY",
                                     "NO POSITION", "ONE A MINUTE: WAIT", "30 AN HOUR: WAIT", "CHANNEL BUSY",
-                                    "LOCKED: START APRS AGAIN", "RADIO WAS SENDING", "FM NOT SET", "BAD PATH"};
+                                    "LOCKED: START APRS AGAIN", "RADIO WAS SENDING", "FM NOT SET", "BAD PATH",
+                                    "DUALWATCH OR SATELLITE ON", "NOT ALLOWED BY THE RADIO"};
     return why < sizeof t / sizeof t[0] ? t[why] : "?";
 }
 
@@ -454,12 +461,15 @@ static void tx_line(uint32_t l, const char *name, const char *value, uint32_t in
 }
 
 #ifdef IC_CFG_IGATE
-/* the APRS NET page (UI_NET_PAGE): the WLAN, the server, the state, [NET: OFF/ON] */
+/* the APRS NET page (UI_NET_PAGE): the WLAN (or the wired LAN), the server, the state, [NET: OFF/ON] */
 static void netpage(const struct ui_state *s)
 {
     static const char *const wl[] = {"OFF", "ACCESS POINT: NOT USED", "STATION: JOINING", "STATION: UP"};
+    static const char *const lan[] = {"OFF", "?", "NOT CONNECTED YET", "UP"};
+    const char *const kind = ic_net_kind_name();
+    const char *const *const link = ic_radio_info()->net == IC_NET_KIND_LAN ? lan : wl;
     static const char *const why[] = {"-", "COULD NOT CONNECT", "SERVER WENT SILENT", "NO ANSWER TO LOGIN", "CLOSED",
-                                      "WLAN WENT DOWN", "TURNED OFF"};
+                                      " WENT DOWN", "TURNED OFF"};   /* 5: after the network's name */
     struct net_view v;
     char b[48], *p;
     net_view(&v);
@@ -467,7 +477,7 @@ static void netpage(const struct ui_state *s)
     ic_ui_panel();
     ic_ui_title("APRS NET", 0);
     const int up = v.wlan == 3;
-    tx_line(0, "WLAN", v.wlan >= 0 && v.wlan <= 3 ? wl[v.wlan] : "?", up ? IC_COL_TEXT : IC_COL_WARN);
+    tx_line(0, kind, v.wlan >= 0 && v.wlan <= 3 ? link[v.wlan] : "?", up ? IC_COL_TEXT : IC_COL_WARN);
     tx_line(1, "SERVER", v.server[0] ? v.server : "NOT SET", v.server[0] ? IC_COL_TEXT : IC_COL_WARN);
     p = b + num(b, v.port);
     if (v.ip) {
@@ -490,7 +500,8 @@ static void netpage(const struct ui_state *s)
         ink = IC_COL_ORANGE;
         switch (v.is_state) {
         case IS_WAIT_NET:
-            state = "WAITING FOR THE WLAN";
+            put(put(b, "WAITING FOR THE "), kind);
+            state = b;
             break;
         case IS_IDLE:
             p = put(b, "NEXT TRY IN ");
@@ -527,7 +538,7 @@ static void netpage(const struct ui_state *s)
     }
     {
         static char e[28];
-        p = put(e, v.why < 7u ? why[v.why] : "?");
+        p = put(put(e, v.why == 5u ? kind : ""), v.why < 7u ? why[v.why] : "?");
         if (v.err) {                         /* the network API's value (IC_NET_E_*) */
             p = put(p, " ");
             *p++ = '-';
@@ -571,7 +582,7 @@ static void netpage(const struct ui_state *s)
             can ? IC_COL_TEXT : IC_COL_TEXT_OFF);
     }
     side(0, 0, 1);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     shown = 1;
 }
@@ -609,8 +620,8 @@ static void txpage(const struct ui_state *s)
     send_view(&v);
     aprs_nrects = 0;
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, sending ? IC_COL_TX_RED : IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, sending ? IC_COL_TX_RED : IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     txt(199, 5, "APRS TX", 2, IC_COL_TEXT);
 #ifdef IC_CFG_BEACON
     btn(UI_SETB_X, 1, UI_SETB_W, 21, IC_BTN_DARK, IC_STATE_NORMAL);
@@ -628,8 +639,14 @@ static void txpage(const struct ui_state *s)
     if (!on_freq) {
         p = put(p, "  NOW ");
         mhz(p, s->freq_hz);
+    } else if (s->txf_hz != s->tx_hz) {      /* split, duplex, a satellite mode: nothing is sent */
+        p = put(p, "  TX ON ");
+        if (s->txf_hz)
+            mhz(p, s->txf_hz);
+        else
+            put(p, "?");
     }
-    tx_line(1, "FREQ", s->tx_hz ? b : "NOT SET", on_freq ? IC_COL_TEXT : IC_COL_WARN);
+    tx_line(1, "FREQ", s->tx_hz ? b : "NOT SET", on_freq && s->txf_hz == s->tx_hz ? IC_COL_TEXT : IC_COL_WARN);
     if (s->own_ok) {                         /* as it goes out: the blanked digits as spaces, here '_' */
         const struct aprs_tx_station st = {"", "", '/', '>', v.amb, ""};
         char info[24];
@@ -741,7 +758,7 @@ static void txpage(const struct ui_state *s)
     txt(UI_SEND_X + (UI_SEND_W - ic_gfx_text_width("SEND NOW", 2)) / 2u, UI_TXB_Y + 14u, "SEND NOW", 2,
         can ? IC_COL_TEXT : IC_COL_TEXT_OFF);
     side(0, 0, 1);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     shown = 1;
 }
@@ -766,8 +783,8 @@ static void setpage(const struct ui_state *s)
     send_view(&v);
     aprs_nrects = 0;
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     txt(240u - ic_gfx_text_width("APRS SETTINGS", 2) / 2u, 5, "APRS SETTINGS", 2, IC_COL_TEXT);
     const int smart = ic_setting_int("beacon_mode") == 1;
     set_row(0, "AUTO BY", smart ? "SPEED AND TURNS" : "FIXED INTERVAL", 1);
@@ -792,7 +809,7 @@ static void setpage(const struct ui_state *s)
     static const char *const st[] = {"", "SAVING...", "SAVED TO THE CARD", "NOT SAVED (CARD?)"};
     txt(4, 246, st[s->set_state & 3u], 2, s->set_state == 3u ? IC_COL_WARN : IC_COL_TEXT_SUB);
     side(0, 0, 1);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     shown = 1;
 }
@@ -870,6 +887,8 @@ static void ask(const struct ui_state *s)
     const uint32_t khz = s->tune_hz / 1000u;
     for (const char *t = "TUNE "; *t; )
         *p++ = *t++;
+    if (khz >= 1000000u)
+        *p++ = (char)('0' + khz / 1000000u % 10u);
     if (khz >= 100000u)
         *p++ = (char)('0' + khz / 100000u % 10u);
     if (khz >= 10000u)
@@ -879,10 +898,10 @@ static void ask(const struct ui_state *s)
     *p++ = (char)('0' + khz / 100u % 10u);
     two(p, khz);
     p += 2;
-    for (const char *t = " MHz FM?"; *t; )
+    for (const char *t = khz >= 1000000u ? " MHz?" : " MHz FM?"; *t; )   /* about 20 characters fit */
         *p++ = *t++;
     *p = 0;
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_clear();
     ic_ui_dialog(b, "YES", "NO", -1);
     ic_overlay_show(1);
@@ -996,10 +1015,11 @@ void ui_draw(const struct ui_state *s, int running)
         const uint32_t sum = s->tx_on | s->tx_ready << 1 | s->tx_locked << 2 | s->tx_step << 3 | s->tx_why << 6
                              | s->tx_sent << 10 | (s->freq_hz == s->tx_hz) << 20 | s->own_ok << 21
                              | (uint32_t)(s->own[0] + s->own[1]) << 22;
-        if (seen_page != s->page || (s->page == 4u && (sum != seen_tx || s->freq_hz != seen_freq))) {
+        if (seen_page != s->page || (s->page == 4u && (sum != seen_tx || s->freq_hz != seen_freq || s->txf_hz != seen_txf))) {
             const uint32_t was = seen_page;
             seen_tx = sum;
             seen_freq = s->freq_hz;
+            seen_txf = s->txf_hz;
             seen_page = s->page;
             if (s->page == 4u || was != 4u)
                 txpage(s);
@@ -1124,7 +1144,7 @@ int ui_hit(uint32_t x, uint32_t y, uint32_t *row_out)
             return UI_HIT_TX;
         if (x >= UI_UP_X - 2u && x < UI_UP_X + UI_ARROW_W + 2u)
             return UI_HIT_UP;
-        if (x >= UI_DOWN_X - 2u && x < 480u)
+        if (x >= UI_DOWN_X - 2u && x < IC_SCREEN_W)
             return UI_HIT_DOWN;
     }
     return UI_HIT_NONE;
@@ -1166,7 +1186,7 @@ void ui_map_column(uint32_t z, uint32_t zmax, uint32_t gps_ok)
 {
     side(0, 0, 1);                          /* clears x 420.. from y 24, the back button */
     ic_gfx_fill(420, 0, 59, 24, IC_COL_BG);
-    ic_gfx_fill(419, 0, 1, 272, IC_COL_FRAME);
+    ic_gfx_fill(419, 0, 1, IC_SCREEN_H, IC_COL_FRAME);
     btn(422, 4, 55, 56, IC_BTN_DARK, z < zmax ? IC_STATE_NORMAL : IC_STATE_OFF);
     txt(443, 25, "+", 2, z < zmax ? IC_COL_TEXT : IC_COL_TEXT_OFF);
     btn(422, 66, 55, 56, IC_BTN_DARK, z > 0 ? IC_STATE_NORMAL : IC_STATE_OFF);

@@ -8,6 +8,11 @@
 #include "ic705_ui.h"
 #include "mj.h"
 #include "mj_net.h"
+#include "mj_ft4t.h"
+#include "mj_ui.h"
+#include "mj_chat.h"
+#include "mj_air.h"
+#include "mj_auto.h"
 
 #define HUMAN hu                         /* your seat: 0 alone, the table's seat over the air */
 static int hu;
@@ -31,27 +36,12 @@ volatile int16_t mj_rects[400][4];               /* 1: the half-screen mode (row
 volatile uint32_t mj_test_long;          /* tests: every river full (24) with 4 calls, points 100,000 */           /* tests: draw the longest top line (SOUTH 4 HONBA 10 STICK 5, 5 dora, LEFT 70) */
 
 enum { SC_NONE, SC_MENU, SC_GAME, SC_RESULT, SC_FINAL, SC_RULES, SC_SCORES, SC_NET };
-enum { EV_TURN = 1, EV_PRESS, EV_EXIT, EV_TAP, EV_MODE, EV_QUIT };
 
 /* the half-screen mode: the radio draws its top bar, frequency and S/Po meter in rows 1..145 of
  * its main screen (measured on the emulator's stock screen); the game
  * uses rows 146..271 there */
 #define HALF_TOP 146
 #define HALF_H (272 - HALF_TOP)
-
-/* ---- colours ---- */
-#define C_TABLE 0xFF0C3B26u
-#define C_BAR 0xFF202020u
-#define C_TEXT 0xFFFFFFFFu
-#define C_SUB 0xFFB8C8B8u
-#define C_FOCUS 0xFFFFE000u
-#define C_RIICHI 0xFFFF5040u
-#define C_BOX 0xFF183040u
-#define C_BTN 0xFF2E5C78u
-#define C_BTN_EDGE 0xFF9CC4DCu
-#define C_IVORY 0xFFF4F1E6u
-#define C_GOOD 0xFF60E060u
-#define C_BAD 0xFFFF8070u
 
 #define KANA_N 89                        /* 63 of JIS X 0201 + 26 voiced kana in one cell */
 #define KS_H 9                           /* katakana 6 x 9 (scale 1, 7 apart) and 10 x 15 (scale 2, 12 apart) */
@@ -86,12 +76,51 @@ int mj_dvport_ready(void);               /* 1: lines can be sent */
 void mj_dvport_log(void);
 void mj_dvport_tick(void);               /* ui.tick: the line to send to the radio's DV data TX */
 int mj_dvport_err(void);                 /* the radio's last refusal (IC_TX_E_*), 0 = none */
+void mj_ft4_work(void);
+/* the FT4 table (ui_ft4.c): the same seven calls as MJNET's */
+extern volatile uint32_t mjft4;
+void ft4_net_init(mjn *n, int role, const mjn_link *lk, mj_game *g, const mj_rules *r, const char *call,
+                  const uint8_t *rnd16, int opts, mjn_event_fn ev, void *ctx);
+void ft4_net_poll(mjn *n);
+int ft4_net_need_choice(mjn *n, mj_action *acts, int max, uint32_t *ms_left, uint16_t *id);
+int ft4_net_choose(mjn *n, const mj_action *a);
+int ft4_net_start_now(mjn *n);
+int ft4_net_new_table(mjn *n);
+int ft4_net_waiting_for(const mjn *n);
+void ft4_net_stop(void);
+int ft4_net_bye(void);
+int ft4_net_bye_done(void);
+int ft4_net_hold(void);
+void ft4_net_go(int again);
+int ft4_net_other(uint16_t *table, const char **call);
+int ft4_net_region(void);
+int ft4_net_tables(uint16_t table[4], const char *call[4], uint8_t region[4]);
+void ft4_net_pick(int i);
+uint32_t ft4_net_sig(void);
+volatile uint8_t mj_net_bye;             /* FT4: 1 = sending my call sign before leaving; 2 = leave without it (tests read it) */
+#define net_bye mj_net_bye
+void mj_ft4_tick(void);
 void mj_fmport_work(int on);             /* worker: the FM path on / off, frames received -> lines */
 extern volatile uint32_t mjfm;
 extern char mjfm_call[];
 static uint32_t log_at;
 static mjn net;
-static int net_sel, net_wait = -2, net_sig, net_err;
+/* the table's code is the part MJNET.ICP: read by net_start, taken out
+ * by net_leave; these are its functions while it is in (0 otherwise) */
+static struct {
+    void (*init)(mjn *, int, const mjn_link *, mj_game *, const mj_rules *, const char *, const uint8_t *,
+                 int, mjn_event_fn, void *);
+    void (*poll)(mjn *);
+    int (*need_choice)(mjn *, mj_action *, int, uint32_t *, uint16_t *);
+    int (*choose)(mjn *, const mj_action *);
+    int (*start_now)(mjn *);
+    int (*new_table)(mjn *);
+    int (*waiting_for)(const mjn *);
+} np;
+mjcu *mj_chat;                           /* the chat of a DV or FM table (mj_chat.h), 0: none; in the part, as np */
+volatile int32_t mj_part_err;              /* ic_part_load's last refusal (the screen, tests) */
+volatile uint32_t mj_heap_left;            /* ic_alloc_left() after the part was read (tests, notes) */
+static int net_sel, net_wait = -2, net_sig, net_err, two_was;
 static int net_menu;                     /* the table's menu opened from the game (EXIT) */
 static uint32_t res_at;
 volatile uint32_t mj_net_state, mj_net_seat, mj_hd_no, mj_hd_n;   /* tests */
@@ -171,6 +200,7 @@ void on_tick(void)
     }
     if (mj_ui_on && d && !mj_half) push((uint32_t)EV_TURN << 24 | (uint32_t)(d + 2048));
     mj_dvport_tick();
+    mj_ft4_tick();                               /* the FT4 table's voice TX request (ui_ft4.c) */
 }
 
 uint32_t on_key(uint32_t k)
@@ -215,8 +245,8 @@ void on_stop(void)
 }
 
 /* ---- text helpers ---- */
-static char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
-static char *put_i(char *p, int32_t v, int plus)
+char *put_s(char *p, const char *s) { while (*s) *p++ = *s++; *p = 0; return p; }
+char *put_i(char *p, int32_t v, int plus)
 {
     char b[12];
     int n = 0;
@@ -280,7 +310,7 @@ static const char *const SEATNAME[4] = {"YOU", "\274\323\301\254", "\304\262\322
 static int netmode;                      /* 0 alone, 1 a player at a table, 2 an onlooker */
 /* an onlooker has no "you": the seats by their wind this hand */
 static const char *const WINDNAME[4] = {"EAST", "SOUTH", "WEST", "NORTH"};
-static const char *seat_name(int s) { return netmode == 2 ? WINDNAME[(s - g.dealer) & 3] : SEATNAME[(s - HUMAN) & 3]; }
+const char *seat_name(int s) { return netmode == 2 ? WINDNAME[(s - g.dealer) & 3] : SEATNAME[(s - HUMAN) & 3]; }
 
 static void tile_text(int k, char *o)
 {
@@ -295,7 +325,7 @@ static int differ(const void *a, const void *b, int n)
     return 0;
 }
 
-static void rec(int x, int y, int w, int h)
+void rec(int x, int y, int w, int h)
 {
     uint32_t n = mj_nrects;
     if (!mj_rec || n >= 400) return;
@@ -316,7 +346,7 @@ static int voiced(int b, int m)
 
 /* a letter is 6 * scale apart, a katakana 7 at scale 1 and 12 at scale 2; no gap after the last */
 static int adv(int ch, int scale) { return ch >= 0x80 && scale == 1 ? 7 : 6 * scale; }
-static int text_w(const char *s, int scale)
+int text_w(const char *s, int scale)
 {
     int w = 0;
     for (; *s; s++) {
@@ -325,7 +355,6 @@ static int text_w(const char *s, int scale)
     }
     return w ? w - scale : 0;
 }
-static void fill(int x, int y, int w, int h, uint32_t c);
 
 /* a half-width katakana glyph (0..62 = JIS X 0201 0xA1..0xDF, 63.. voiced): 6 x 9 at scale 1,
  * 10 x 15 at scale 2, drawn as runs */
@@ -348,7 +377,7 @@ static void kana(int x, int y, int gi, int scale, uint32_t col)
 
 static int has_kana(const char *s) { while (*s) if ((uint8_t)*s++ >= 0x80) return 1; return 0; }
 
-static void raw_text(int x, int y, const char *s, int scale, uint32_t c)
+void raw_text(int x, int y, const char *s, int scale, uint32_t c)
 {
     char buf[48];
     int n = 0;
@@ -370,13 +399,13 @@ static void raw_text(int x, int y, const char *s, int scale, uint32_t c)
 }
 
 /* the glyphs' box: 5x7 letters (6x9 / 10x15 with katakana) */
-static void text(int x, int y, const char *s, int scale, uint32_t c)
+void text(int x, int y, const char *s, int scale, uint32_t c)
 {
     if (*s) rec(x, y, text_w(s, scale) - scale, has_kana(s) ? (scale == 1 ? KS_H : KL_H) : 7 * scale);
     raw_text(x, y, s, scale, c);
 }
-static void fill(int x, int y, int w, int h, uint32_t c) { ic_gfx_fill((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, c); }
-static void frame2(int x, int y, int w, int h, uint32_t c)
+void fill(int x, int y, int w, int h, uint32_t c) { ic_gfx_fill((uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)h, c); }
+void frame2(int x, int y, int w, int h, uint32_t c)
 {
     fill(x, y, w, 2, c); fill(x, y + h - 2, w, 2, c); fill(x, y, 2, h, c); fill(x + w - 2, y, 2, h, c);
 }
@@ -578,9 +607,9 @@ typedef struct { int16_t lx, ly, align, rx, ry, mx, my, mw, ax, ay, aw, ah, rp; 
  * Every discard is shown: up to 27 (9 x 3) in the centre, 30 (6 x 5) at the sides. */
 static const seatpos SP[4] = {
     {240, 116, 1, 173, 125, 0, 0, 0, 172, 114, 137, 72, 9},
-    {476, 25, 2, 386, 44, 386, 148, 6, 380, 23, 100, 169, 6},
-    {240, 23, 1, 173, 33, 312, 33, 3, 112, 22, 266, 92, 9},
-    {4, 25, 0, 4, 44, 4, 148, 6, 0, 23, 110, 169, 6},
+    {476, 23, 2, 386, 44, 386, 148, 6, 380, 22, 100, 170, 6},
+    {240, 23, 1, 173, 33, 312, 33, 3, 124, 32, 254, 82, 9},
+    {4, 23, 0, 4, 44, 4, 148, 6, 0, 22, 110, 170, 6},
 };
 
 typedef struct {
@@ -595,6 +624,13 @@ static snap last;
 /* the hand in screen order: sorted, the drawn tile last */
 static int disp[14], ndisp, drawn_slot;
 static int btn_type[4], nbtn;
+/* after your riichi (mj_auto.h): the drawn tile goes by itself after AUTO_MS while the button says [AUTO: ON]; a touch
+ * turns it off for this hand (or on again), and the next riichi has it on */
+#define BT_AUTO_ON 0x40
+#define BT_AUTO_OFF 0x41
+#define AUTO_MS 700u
+static mj_auto au;
+volatile uint32_t mj_auto_n;             /* tiles discarded so (tests) */
 
 static void take_snap(snap *s)
 {
@@ -615,7 +651,7 @@ static void take_snap(snap *s)
     s->rsel = (uint8_t)riichi_sel;
     s->prompt = (uint8_t)prompt;
     s->waiting = (uint8_t)mj_waiting;
-    s->nbtn = (uint8_t)nbtn;
+    s->nbtn = (uint8_t)(nbtn | au.off << 4);
     s->focus = (int8_t)focus;
     s->msg_ver = msg_ver;
 }
@@ -645,15 +681,14 @@ static int slot_h(void) { return half_view() ? MH : HH; }
 /* buttons of the turn: TSUMO, RIICHI, KAN, 9 KINDS (only the legal ones) */
 static const char *btn_label(int t)
 {
-    return t == MJ_A_TSUMO ? "\302\323" : t == MJ_A_RIICHI ? "\330\260\301" : t == MJ_A_ANKAN ? "\266\335" : "\267\255\263\274\255";
+    return t == BT_AUTO_ON ? "AUTO: ON" : t == BT_AUTO_OFF ? "AUTO: OFF" : t == MJ_A_TSUMO ? "\302\323" : t == MJ_A_RIICHI ? "\330\260\301" : t == MJ_A_ANKAN ? "\266\335" : "\267\255\263\274\255";
 }
 
 static void make_buttons(void)
 {
     int i, has[4] = {0, 0, 0, 0};
     nbtn = 0;
-    if (!mj_waiting || g.phase != MJ_PH_TURN) return;
-    for (i = 0; i < nacts; i++) {
+    for (i = 0; i < nacts && mj_waiting && g.phase == MJ_PH_TURN; i++) {
         if (acts[i].type == MJ_A_TSUMO) has[0] = 1;
         if (acts[i].type == MJ_A_RIICHI) has[1] = 1;
         if (acts[i].type == MJ_A_ANKAN || acts[i].type == MJ_A_KAKAN) has[2] = 1;
@@ -663,6 +698,8 @@ static void make_buttons(void)
     if (has[1]) btn_type[nbtn++] = MJ_A_RIICHI;
     if (has[2]) btn_type[nbtn++] = MJ_A_ANKAN;
     if (has[3]) btn_type[nbtn++] = MJ_A_KYUSHU;
+    if (!nbtn && netmode != 2 && g.riichi[HUMAN] && (g.phase == MJ_PH_TURN || g.phase == MJ_PH_CALL))
+        btn_type[nbtn++] = au.off ? BT_AUTO_OFF : BT_AUTO_ON;    /* also while the others play */
 }
 
 #define BTN_Y 189
@@ -675,8 +712,9 @@ static int btn_x(int i) { return 4 + i * 92; }
 #define HB_W 34
 #define HB_H 28
 static int hbtn_x(int i) { return HB_X + i * (HB_W + 2); }
+static int btn_wide(int t, int hv) { return t >= BT_AUTO_ON ? (hv ? 62 : 118) : hv ? HB_W : BTN_W; }    /* [AUTO: OFF] is alone */
 
-static void button(int x, int y, int w, int h, const char *s, int focused)
+void button(int x, int y, int w, int h, const char *s, int focused)
 {
     int tw = text_w(s, 2);
     rec(x, y, w, h);
@@ -700,6 +738,43 @@ static const char *const SHORT[4] = {"YOU", "\274\323", "\304\262", "\266\320"};
 static int cpu_seat(int s) { return netmode && (net.subst >> s & 1); }   /* over the air: the CPU plays it */
 static const char *short_name(int s) { return netmode == 2 ? WINDNAME[(s - g.dealer) & 3] : SHORT[(s - HUMAN) & 3]; }
 static const int ROW_OF[4] = {3, 0, 1, 2};          /* by place: shimocha, toimen, kamicha, you */
+/* who sits there: 0 no name known, 1 a station (its call sign in *c), 2 the CPU all game */
+static const char *station_name(int i);
+static int who_sits(int s, const char **c)
+{
+    int j;
+    if (!netmode) return s == HUMAN ? 0 : 2;
+    if (net.cpu >> s & 1) return 2;
+    for (j = 0; j < 4; j++)                              /* an onlooker that did not hear who sits where */
+        if (j != s && !(net.cpu >> j & 1) && net.call_of[j] == net.call_of[s]) return 0;
+    if (net.call_of[s] >= net.ncall) return 0;
+    *c = station_name(net.call_of[s]);
+    return **c != 0;
+}
+/* full mode: "KAMICHA JJ1AAA", "KAMICHA JJ1AAA(CPU)" when the CPU plays for the station, "KAMICHA CPU" */
+static char *seat_who(char *p, int s)
+{
+    const char *c = "";
+    int k = who_sits(s, &c), you = netmode != 2 && s == HUMAN;
+    p = put_s(p, seat_name(s));
+    if (k == 2) return put_s(p, " CPU");
+    if (k && !you) { *p++ = ' '; p = put_s(p, c); }
+    return cpu_seat(s) ? put_s(p, "(CPU)") : p;
+}
+/* half mode, 8 letters at most: the call sign (a second one with the same call keeps its "-2"), "KAMI CPU", YOU */
+static char *seat_short(char *p, int s)
+{
+    const char *c = "";
+    int k = who_sits(s, &c), n = 0, cut;
+    if (netmode != 2 && s == HUMAN) return put_s(p, "YOU");
+    if (k == 2 && netmode == 2) { *p++ = *short_name(s); return put_s(p, " CPU"); }   /* "S CPU": SOUTH CPU is too wide */
+    if (k != 1) return put_s(put_s(p, short_name(s)), k ? " CPU" : "");
+    while (c[n]) n++;
+    cut = n > 8 ? n - 8 : 0;                             /* longer than 8 only with "-2", "-3" */
+    for (k = 0; k < n; k++) if (k < n - 2 - cut || k >= n - 2) *p++ = c[k];
+    *p = 0;
+    return p;
+}
 static int row_y(int s) { return HALF_TOP + 13 + ROW_OF[(s - HUMAN) & 3] * 20; }
 
 static void test_long(void)                          /* tests: the longest content of the half rows */
@@ -719,6 +794,7 @@ static void test_long(void)                          /* tests: the longest conte
         g.score[s] = s == 0 ? 100000 : s == 1 ? -12300 : s == 2 ? 31500 : -11300;
         g.riichi[s] = 1;
     }
+    au.off = 1;                                          /* the longest button, and no tile goes by itself */
     g.nhand[HUMAN] = (uint8_t)(g.turn == HUMAN && g.phase == MJ_PH_TURN ? 2 : 1);
     for (s = 1; s < 4; s++) g.nhand[s] = s == 1 ? 2 : 1;
     {
@@ -766,18 +842,19 @@ static void draw_msg_half(void)
     raw_text(434 - text_w(msg, 1), HALF_TOP + 2, msg, 1, C_FOCUS);
 }
 
-/* half mode: one row a seat: "KAMI*" / R / points, the river (24 at most), one tile a call */
+/* half mode: one row a seat: its call sign (on red after riichi), the points and * (the dealer),
+ * the river (24 at most), one tile a call. Red letters: the CPU plays for the station */
 static void draw_row_label(int s)
 {
-    int y = row_y(s);
+    int y = row_y(s), sub = cpu_seat(s) && !(net.cpu >> s & 1);
     char b[16], *p;
     fill(0, y - 1, 54, 20, C_TABLE);
-    p = put_s(b, short_name(s));
+    if (g.riichi[s]) fill(0, y - 1, 54, 9, C_RIICHI);
+    seat_short(b, s);
+    text(2, y, b, 1, g.riichi[s] ? C_TEXT : sub ? C_BAD : s == HUMAN ? C_FOCUS : C_SUB);
+    p = put_pts(b, g.score[s]);
     if (s == g.dealer) put_s(p, "*");
-    text(2, y, b, 1, cpu_seat(s) ? C_BAD : s == HUMAN ? C_FOCUS : C_SUB);   /* red: the CPU plays it */
-    if (g.riichi[s]) { rec(42, y - 1, 10, 9); fill(42, y - 1, 10, 9, C_RIICHI); raw_text(44, y, "R", 1, C_TEXT); }
-    put_pts(b, g.score[s]);
-    text(2, y + 10, b, 1, C_TEXT);
+    text(2, y + 10, b, 1, sub ? C_BAD : C_TEXT);
 }
 
 #define HALF_ROW_TILES 24
@@ -840,35 +917,28 @@ static void draw_label(int s)
 {
     if (half_view()) { draw_row_label(s); return; }
     const seatpos *sp = &SP[(s - HUMAN) & 3];
-    char b[24], *p;
-    int w, x;
-    if (sp->align != 1) {                   /* a side seat: name * R, the points under it */
-        char q[16];
-        p = put_s(b, seat_name(s));
-        if (cpu_seat(s)) p = put_s(p, " CPU");
-        if (s == g.dealer) put_s(p, " *");
-        put_pts(q, g.score[s]);
-        fill(sp->align == 0 ? 0 : 380, sp->ly - 1, 100, 19, C_TABLE);     /* name 25..33, points 35..41 */
-        w = text_w(b, 1) + (g.riichi[s] ? 14 : 0);
-        x = sp->align == 0 ? sp->lx : sp->lx - w;
-        text(x, sp->ly, b, 1, C_SUB);
-        if (g.riichi[s]) { rec(x + w - 10, sp->ly - 1, 10, 9); fill(x + w - 10, sp->ly - 1, 10, 9, C_RIICHI); raw_text(x + w - 8, sp->ly, "R", 1, C_TEXT); }
-        text(sp->align == 0 ? sp->lx : sp->lx - text_w(q, 1), sp->ly + 10, q, 1, C_TEXT);
-        return;
+    char b[48], *p;
+    int w, x, y = sp->ly, left = sp->align == 0;
+    p = seat_who(b, s);
+    if (sp->align != 1) {                   /* a side seat: who, under it the points * R. Longest: "KAMICHA 8J1ABCDE-2(CPU)" 124 */
+        fill(left ? 0 : 348, y - 1, 132, 10, C_TABLE);
+        text(left ? sp->lx : sp->lx - text_w(b, 1), y, b, 1, C_SUB);
+        y += 11;
+        p = b;
+        fill(left ? 0 : 380, y - 1, 100, 9, C_TABLE);
+    } else {
+        *p++ = ' ';
+        fill(sp->lx - 104, y - 1, 208, 10, C_TABLE);
     }
-    p = put_s(b, seat_name(s));
-    if (cpu_seat(s)) p = put_s(p, " CPU");
-    *p++ = ' ';
     p = put_pts(p, g.score[s]);
     if (s == g.dealer) put_s(p, " *");      /* * = the dealer (oya), on whichever seat it is */
     w = text_w(b, 1) + (g.riichi[s] ? 14 : 0);
-    x = sp->align == 0 ? sp->lx : sp->align == 1 ? sp->lx - w / 2 : sp->lx - w;
-    fill(sp->align == 1 ? sp->lx - 60 : sp->align == 0 ? sp->lx : sp->lx - 104, sp->ly - 1, sp->align == 1 ? 120 : 104, 10, C_TABLE);
-    text(x, sp->ly, b, 1, C_SUB);
+    x = left ? sp->lx : sp->align == 1 ? sp->lx - w / 2 : sp->lx - w;
+    text(x, y, b, 1, sp->align == 1 ? C_SUB : C_TEXT);
     if (g.riichi[s]) {
-        rec(x + w - 10, sp->ly - 1, 10, 9);
-        fill(x + w - 10, sp->ly - 1, 10, 9, C_RIICHI);
-        raw_text(x + w - 8, sp->ly, "R", 1, C_TEXT);
+        rec(x + w - 10, y - 1, 10, 9);
+        fill(x + w - 10, y - 1, 10, 9, C_RIICHI);
+        raw_text(x + w - 8, y, "R", 1, C_TEXT);
     }
 }
 
@@ -901,6 +971,7 @@ static void draw_melds(int s, int x0, int y0, int per)
     }
     for (i = 0; i < g.nmeld[s]; i++) {
         if (col + 3 > per) { col = 0; x = x0; y += 20; }
+        if (mj_chat && per == 3 && i == 3) { x = 126; y = y0; }   /* off the chat line: left of the river */
         draw_meld(x, y, &g.meld[s][i]);
         x += 47;
         col += 3;
@@ -912,7 +983,7 @@ static void draw_seat(int s)
     const seatpos *sp = &SP[(s - HUMAN) & 3];
     int i;
     if (half_view()) { draw_row(s); return; }
-    fill(sp->ax, sp->ay, sp->aw, sp->ah, C_TABLE);
+    fill(sp->ax, sp->ay, sp->aw, mj_chat && sp->mw == 3 ? 61 : sp->ah, C_TABLE);   /* not the chat line under it */
     draw_label(s);
     for (i = 0; i < g.nriver[s]; i++) draw_river_tile(s, i);
     if (sp->mw) draw_melds(s, sp->mx, sp->my, sp->mw);
@@ -952,26 +1023,27 @@ static int half_meld_x(void) { int m = g.nmeld[HUMAN]; return 4 + (13 - 3 * m) *
 
 static const char *hbtn_label(int t)
 {
-    return t == MJ_A_TSUMO ? "\302\323" : t == MJ_A_RIICHI ? (riichi_sel ? "BACK" : "\330\260\301") : t == MJ_A_ANKAN ? "\266\335" : "\267\255\263\274\255";
+    return t >= BT_AUTO_ON ? btn_label(t) : t == MJ_A_TSUMO ? "\302\323" : t == MJ_A_RIICHI ? (riichi_sel ? "BACK" : "\330\260\301") : t == MJ_A_ANKAN ? "\266\335" : "\267\255\263\274\255";
 }
 
 static void draw_meld(int x, int y, const mj_meld *m);
 static void hand_button(int i, int hv, int focused)
 {
+    const int bw = btn_wide(btn_type[i], hv);
     if (hv) {
         int x = hbtn_x(i), y = HAND_Y_HALF, tw = text_w(hbtn_label(btn_type[i]), 1);
-        rec(x, y + 1, HB_W, HB_H);
-        ic_gfx_rrect((uint32_t)x, (uint32_t)(y + 1), HB_W, HB_H, 3, C_BTN, C_BTN, C_BTN_EDGE);
-        raw_text(x + (HB_W - tw) / 2, y + 11, hbtn_label(btn_type[i]), 1, C_TEXT);
-        if (focused) frame2(x - 1, y - 1, HB_W + 2, HB_H + 4, C_FOCUS);
+        rec(x, y + 1, bw, HB_H);
+        ic_gfx_rrect((uint32_t)x, (uint32_t)(y + 1), (uint32_t)bw, HB_H, 3, C_BTN, C_BTN, C_BTN_EDGE);
+        raw_text(x + (bw - tw) / 2, y + 11, hbtn_label(btn_type[i]), 1, C_TEXT);
+        if (focused) frame2(x - 1, y - 1, bw + 2, HB_H + 4, C_FOCUS);
         return;
     }
-    button(btn_x(i), BTN_Y, BTN_W, BTN_H, (btn_type[i] == MJ_A_RIICHI && riichi_sel) ? "CANCEL" : btn_label(btn_type[i]), focused);
+    button(btn_x(i), BTN_Y, bw, BTN_H, (btn_type[i] == MJ_A_RIICHI && riichi_sel) ? "CANCEL" : btn_label(btn_type[i]), focused);
 }
 static void clear_hand_button(int i, int hv)
 {
-    if (hv) fill(hbtn_x(i) - 1, HAND_Y_HALF - 1, HB_W + 2, HB_H + 4, C_TABLE);
-    else fill(btn_x(i) - 3, BTN_Y - 3, BTN_W + 6, BTN_H + 6, C_TABLE);
+    if (hv) fill(hbtn_x(i) - 1, HAND_Y_HALF - 1, btn_wide(hd.btn[i], 1) + 2, HB_H + 4, C_TABLE);
+    else fill(btn_x(i) - 3, BTN_Y - 3, btn_wide(hd.btn[i], 0) + 6, BTN_H + 6, C_TABLE);
 }
 
 static void draw_hand(void)
@@ -1047,6 +1119,20 @@ static void set_msg(const char *a, const char *b)
     char *p = put_s(msg, a);
     if (b) { *p++ = ' '; put_s(p, b); }
     msg_ver++;
+}
+
+/* a station of the table by its call sign; a second one with the same call sign as "-2", a third "-3"
+ * (tests often use one call sign; the table tells them apart by their tags, mj_net.h version 2) */
+static const char *station_name(int i)
+{
+    static char b[MJN_CALL + 3];
+    char *p;
+    int k, n = 1;
+    if (i < 0 || i > 3) return "";
+    for (k = 0; k < i; k++) if (!differ(net.call[k], net.call[i], MJN_CALL + 1)) n++;
+    p = put_s(b, net.call[i]);
+    if (n > 1) { *p++ = '-'; *p++ = (char)('0' + n); *p = 0; }
+    return b;
 }
 
 /* ---- the call prompt (and the choice of kan) ---- */
@@ -1414,6 +1500,24 @@ static void draw_final(void)
     text(300, 254, "PRESS MULTI", 1, C_SUB);
 }
 
+/* ---- the chat (DV and FM tables, whole screen only) ---- */
+static int chat_here(void) { return mj_chat && !half_view() && (screen == SC_GAME || screen == SC_RESULT || screen == SC_FINAL); }
+static void chat_sync(void)
+{
+    mj_chat->where = screen == SC_RESULT ? MJC_ON_RESULT : screen == SC_FINAL ? MJC_ON_FINAL : MJC_ON_GAME;
+    mj_chat->turn = (uint8_t)(screen == SC_GAME && mj_waiting && !prompt);
+    mj_chat->msg = msg;
+}
+static uint32_t chat_seen;               /* the line drawn last (its ver), and the head's seconds */
+static void draw_chat(void)
+{
+    if (!chat_here()) return;
+    chat_sync();
+    chat_seen = mj_chat->c.ver;
+    if (mj_chat->open <= CH_PHRASE) mj_chat->draw();
+    if (mj_chat->open) mj_chat->panel();
+}
+
 static void draw_game_full(void)
 {
     int s;
@@ -1432,16 +1536,29 @@ static void draw_game_full(void)
     for (s = 0; s < 4; s++) draw_seat(s);
     draw_hand();
     draw_msg();
+    draw_chat();
     if (prompt) draw_prompt();
 }
 
 static void render(void)
 {
     snap now;
-    int s, i;
+    int s, i, seats, chat = chat_here() ? mj_chat->open : 0;
+    if (mj_chat) {
+        mj_chat->c.rest = screen == SC_RESULT;
+        if (mj_chat->open && (!chat || prompt)) { mj_chat->close(); chat = 0; }   /* a call: its box first */
+        if (mj_chat->redraw) { mj_chat->redraw = 0; full = 1; }
+    }
     if (screen == SC_GAME && !full) {
         take_snap(&now);
         if (now.prompt != last.prompt) full = 1;
+        if (chat && !full) {                     /* the panel stays; only its first line follows the game */
+            static uint16_t left_was;
+            if (now.waiting != last.waiting || now.msg_ver != last.msg_ver || mj_chat->left != left_was) { chat_sync(); mj_chat->head(); }
+            left_was = mj_chat->left;
+            memcpy(&last, &now, sizeof last);
+            return;
+        }
     }
     if (full) {
         full = 0;
@@ -1451,7 +1568,7 @@ static void render(void)
         wait_text();
         switch (screen) {
         case SC_MENU: draw_menu(); break;
-        case SC_GAME: draw_game_full(); break;
+        case SC_GAME: if (chat <= CH_PHRASE) draw_game_full(); else draw_chat(); break;   /* a keyboard covers it all */
         case SC_RESULT:
             if (netmode == 1) {   /* the hand that ended (the next one is already dealt) */
                 static mj_game keep;
@@ -1466,6 +1583,7 @@ static void render(void)
         case SC_SCORES: draw_scores(); break;
         default: break;
         }
+        if (screen != SC_GAME) draw_chat();
         if (half_view()) ic_overlay_window(HALF_TOP, HALF_H);
         else ic_overlay_window(0, 272);
         ic_overlay_show(1);
@@ -1473,14 +1591,17 @@ static void render(void)
         if (screen == SC_GAME) take_snap(&last);
         return;
     }
+    if (chat_here() && !chat && !prompt && chat_seen != mj_chat->c.ver) draw_chat();
     if (screen != SC_GAME) return;
     if (now.live != last.live || now.honba != last.honba || now.sticks != last.sticks || now.ndora != last.ndora ||
         now.testtop != last.testtop)
         draw_top();
+    seats = 0;
     for (s = 0; s < 4; s++) {
         if (now.nmeld[s] != last.nmeld[s] || now.ncalled[s] != last.ncalled[s] || now.nriver[s] < last.nriver[s] ||
             (half_view() && now.nriver[s] > HALF_ROW_TILES && now.nriver[s] != last.nriver[s])) {
             draw_seat(s);
+            seats = 1;
             continue;
         }
         for (i = last.nriver[s]; i < now.nriver[s]; i++) draw_river_tile(s, i);
@@ -1489,6 +1610,7 @@ static void render(void)
     if (differ(now.hand, last.hand, 14) || now.nhand != last.nhand || now.drawn != last.drawn || now.focus != last.focus ||
         now.rsel != last.rsel || now.waiting != last.waiting || now.nbtn != last.nbtn || now.nmeld[HUMAN] != last.nmeld[HUMAN])
         draw_hand();
+    else if (seats && nbtn && !half_view()) hand_button(0, 0, 0);    /* [AUTO: ON]: the left seat's area reaches its top edge */
     if (now.msg_ver != last.msg_ver) draw_msg();
     take_snap(&last);
 }
@@ -1506,6 +1628,7 @@ static void human_turn_start(void)
     nacts = mj_legal(&g, HUMAN, acts, 64);
     if (nacts > 64) nacts = 64;
     mj_waiting = 1;
+    au.at = ic_tick_count();
     hand_order();
     make_buttons();
     focus = drawn_slot >= 0 ? drawn_slot : ndisp - 1;
@@ -1514,9 +1637,26 @@ static void human_turn_start(void)
 static void submit_human(const mj_action *a)
 {
     if (a->type == MJ_A_RIICHI) set_msg("YOU", "\330\260\301");
-    if (netmode ? mjn_choose(&net, a) : mj_submit(&g, HUMAN, a)) ic_log("mj.refused");
+    if (netmode ? np.choose(&net, a) : mj_submit(&g, HUMAN, a)) ic_log("mj.refused");
     else mj_actions++;
     after_submit();
+}
+
+static void auto_toggle(void)
+{
+    au.off = !au.off;
+    au.at = ic_tick_count();
+    ic_log_u32("mj.auto", (uint32_t)!au.off);
+}
+
+/* your turn is waiting: nothing to choose after a riichi: the drawn tile goes, the same way as when it is touched
+ * (over the air: the table sends it by its one transmit path, with all its checks) */
+static void auto_step(int n, int32_t id)
+{
+    const uint32_t wait = netmode && mjft4 ? 0 : AUTO_MS * 1600u / 1000u;    /* FT4: its slots do not wait */
+    if (prompt || !mj_auto_now(&au, &g, HUMAN, acts, n, id, ic_tick_count(), wait)) return;
+    submit_human(&acts[0]);
+    mj_auto_n++;
 }
 
 static void cpu_step(void)
@@ -1545,17 +1685,21 @@ static void cpu_step(void)
 
 static void step_game(void)
 {
+    mj_auto_hand(&au, &g, HUMAN);
     if (netmode) {   /* over the air: the table decides who moves; only your own choices here */
         uint32_t left;
         uint16_t id;
-        int n = netmode == 1 ? mjn_need_choice(&net, acts, 64, &left, &id) : 0;
+        int n = netmode == 1 ? np.need_choice(&net, acts, 64, &left, &id) : 0;
+        if (mj_chat && n > 0) mj_chat->left = (uint16_t)(left / 1000u);
         if (mj_waiting) {
             if (!n) { after_submit(); full = 1; }   /* decided by itself (time) */
+            else auto_step(n, id);
             return;
         }
         if (n > 0) {
             nacts = n;
             mj_waiting = 1;
+            au.at = ic_tick_count();
             if (g.phase == MJ_PH_CALL) open_prompt(0);
             else {
                 hand_order();
@@ -1565,7 +1709,7 @@ static void step_game(void)
         }
         return;
     }
-    if (mj_waiting) return;
+    if (mj_waiting) { auto_step(nacts, -1); return; }
     if (g.phase == MJ_PH_HAND_OVER) {
         mj_hands++;
         screen = SC_RESULT;
@@ -1599,6 +1743,7 @@ static void activate_slot(int i)
     }
     i -= ndisp;
     if (i >= nbtn) return;
+    if (btn_type[i] >= BT_AUTO_ON) { auto_toggle(); return; }
     if (btn_type[i] == MJ_A_RIICHI) { riichi_sel = !riichi_sel; return; }
     if (btn_type[i] == MJ_A_ANKAN) {
         int j, n = 0, last_k = -1;
@@ -1683,7 +1828,7 @@ static void net_event(void *ctx, int e, int seat, const mj_action *a, const uint
     else if (e == MJN_E_BACK) { set_msg(seat_name(seat), "BACK"); full = 1; }
 }
 
-/* the table's call sign: the radio's MY call sign (the owner, 2026-12-18: "MY から取る"), up to
+/* the table's call sign: the radio's MY call sign (the owner's choice, 2026-12-18), up to
  * its first space ("JJ1BBY P" -> JJ1BBY); when MY is empty, call= in MAHJONG.SET. call_src: 1 MY,
  * 2 the setting, 0 none (NOCALL) */
 static int call_src;
@@ -1730,9 +1875,42 @@ static void net_start(int role)
     mj_sha256((const uint8_t *)b, sizeof b, h);
     for (i = 0; call[i] && i < 6; i++) mjfm_call[i] = call[i];
     mjfm_call[i] = 0;
+    if (mjft4) {                                 /* the FT4 table: its part MJFT4 is read by ui_ft4.c */
+        np.init = ft4_net_init; np.poll = ft4_net_poll; np.need_choice = ft4_net_need_choice;
+        np.choose = ft4_net_choose; np.start_now = ft4_net_start_now; np.new_table = ft4_net_new_table;
+        np.waiting_for = ft4_net_waiting_for;
+        np.init(&net, ROLE[role], 0, &g, &r, call, h, 0, net_event, 0);
+        if (net.state == MJN_S_ABORT) { set_msg("NO", "MJFT4.ICP"); full = 1; memset(&np, 0, sizeof np); return; }
+        memset(&g, 0, sizeof g);
+        netmode = role == 2 ? 2 : 1;             /* 2: an onlooker (it hears the table from its start) */
+        hu = 0;
+        net_wait = -2;
+        msg[0] = 0;
+        full = 1;
+        ic_log_u32("mj.ft4_start", (uint32_t)role);
+        return;
+    }
+    mj_part_err = ic_part_load(IC_PART_MJNET);
+    if (mj_part_err < 0) {                       /* MJNET.ICP missing or refused: no table */
+        set_msg("NO", "MJNET.ICP");
+        full = 1;
+        ic_log_u32("mj.no_part", (uint32_t)mj_part_err);
+        return;
+    }
+    mj_heap_left = ic_alloc_left();
+    ic_log_u32("mj.heap_left", mj_heap_left);
+    np.init = ic_part_fn(IC_PART_MJNET_MJN_INIT);
+    np.poll = ic_part_fn(IC_PART_MJNET_MJN_POLL);
+    np.need_choice = ic_part_fn(IC_PART_MJNET_MJN_NEED_CHOICE);
+    np.choose = ic_part_fn(IC_PART_MJNET_MJN_CHOOSE);
+    np.start_now = ic_part_fn(IC_PART_MJNET_MJN_START_NOW);
+    np.new_table = ic_part_fn(IC_PART_MJNET_MJN_NEW_TABLE);
+    np.waiting_for = ic_part_fn(IC_PART_MJNET_MJN_WAITING_FOR);
     mj_dvport_link(&lk);
-    mjn_init(&net, ROLE[role], &lk, &g, &r, call, h, (ic_setting_int("dvhands") ? MJN_O_WATCH_HANDS : 0) |
+    mj_chat = 0;
+    np.init(&net, ROLE[role], &lk, &g, &r, call, h, (ic_setting_int("dvhands") ? MJN_O_WATCH_HANDS : 0) |
              (ic_setting_int("dvcallers") ? MJN_O_CALLERS_ONLY : 0), net_event, 0);
+    mj_chat = ((mjcu *(*)(mjn *))ic_part_fn(IC_PART_MJNET_MJC_OPEN))(&net);
     memset(&g, 0, sizeof g);
     netmode = role == 2 ? 2 : 1;
     hu = 0;
@@ -1744,9 +1922,21 @@ static void net_start(int role)
 
 static void net_leave(void)
 {
+    if (mjft4 && !net_bye && netmode && ft4_net_bye()) {   /* the end of the contact: my call sign first */
+        net_bye = 1;
+        net_menu = 0;
+        screen = SC_NET;
+        full = 1;
+        return;
+    }
+    net_bye = 0;
     net_menu = 0;
     if (netmode) ic_log("mj.net_leave");
     netmode = 0;
+    if (mjft4) ft4_net_stop();                   /* no more sending, T6 put back */
+    memset(&np, 0, sizeof np);
+    mj_chat = 0;
+    ic_part_unload();
     mj_waiting = 0;
     prompt = 0;
     hu = 0;
@@ -1781,17 +1971,17 @@ static void watch_fill(void)
 static void net_tick(void)
 {
     int w, sig;
-    mjn_poll(&net);
+    np.poll(&net);
     mj_net_state = net.state | (uint32_t)net.watching << 8;
     mj_net_seat = net.seat;
     if (netmode == 2 && net.watching == 1) watch_fill();
     if (netmode == 2 && net.watching && screen == SC_NET) { screen = SC_GAME; full = 1; }
     net.hold = screen == SC_RESULT;
     if (screen == SC_RESULT && netmode == 1 && ic_tick_count() - res_at > 8u * 1600u) { screen = SC_GAME; full = 1; }
-    w = mjn_waiting_for(&net);
+    w = np.waiting_for(&net);
     if (netmode == 1 && net.state == MJN_S_PLAY && w != net_wait) {
         net_wait = w;
-        if (w >= 0 && w != HUMAN) set_msg("WAIT", net.call[net.call_of[w]]);
+        if (w >= 0 && w != HUMAN) set_msg("WAIT", station_name(net.call_of[w]));
         else if (w == HUMAN) { msg[0] = 0; msg_ver++; }
     }
     if (mj_dvport_err() != net_err) {    /* the radio refused to send (or sends again) */
@@ -1800,9 +1990,19 @@ static void net_tick(void)
         full = screen == SC_NET ? 1 : full;
     }
     sig = net.state << 8 | net.ncall << 4 | (net.next > 15 ? 15 : net.next);
+    if (mjft4) {                                 /* another table on this frequency: the notice in the game */
+        uint32_t f = ft4_net_sig();
+        static uint8_t other_was, choice_was;
+        uint8_t choice = (uint8_t)((f & 3) == 2 ? 1 : f >> 12 & 1 ? 2 : 0);
+        if ((f >> 6 & 1) && !other_was && screen == SC_GAME) set_msg("OTHER", "TABLE");
+        other_was = (uint8_t)(f >> 6 & 1);
+        if (choice != choice_was) { choice_was = choice; if (choice) net_sel = 0; }   /* a choice shown: its first row */
+        sig += (int)(f << 12);
+    }
     if (screen == SC_NET && sig != net_sig) { net_sig = sig; full = 1; }
 }
 
+#define TWO_BANDS "CANNOT SEND: DUALWATCH OR SATELLITE IS ON"
 static const char *const NETMENU[3] = {"HOST A TABLE", "JOIN A TABLE", "WATCH A TABLE"};
 static const char *const NETSTATE[8] = {"LISTENING FOR A TABLE", "WAITING FOR 3 STATIONS", "ASKING TO JOIN",
                                         "SETTING UP", "PLAYING", "GAME OVER", "STOPPED", "THE CPU PLAYS YOUR SEAT"};
@@ -1812,12 +2012,84 @@ static void net_line(int y, const char *s, int scale, uint32_t c)
 }
 
 static const char *const GAMEMENU[3] = {"BACK TO THE GAME", "NEW TABLE (STOP THIS)", "LEAVE THE TABLE"};
+
+/* the FT4 table and other tables on this frequency: the host's choice
+ * when every audio range is taken (6.9), a guest's or onlooker's pick of the tables calling (1: the screen is
+ * drawn), else the notice line of another table heard (0) */
+static void table_line(char *b, uint16_t tb, const char *call)
+{
+    char *p = put_s(b, "TABLE ");
+    p = tb ? put_i(p, tb, 0) : put_s(p, "?");
+    if (call && call[0]) { p = put_s(p, "  "); put_s(p, call); }
+}
+
+/* an audio range by its lowest tone (Hz above the radio's frequency): "  DF 1150" */
+static void put_df(char *p, int region)
+{
+    p = put_s(p, "  DF ");
+    put_i(p, (int)MJT_HZ(region, 0), 0);
+}
+
+static int draw_ft4_other(void)
+{
+    static const char *const HOLD[2] = {"LISTEN AGAIN", "CALL ANYWAY"};
+    char b[48];                                  /* the notice's longest: 44 characters */
+    uint16_t tb[4];
+    const char *cl[4];
+    uint8_t rg[4];
+    int i, k;
+    if (ft4_net_hold() == 2) {
+        net_line(108, "ALL 3 AUDIO RANGES ARE IN USE HERE", 1, C_BAD);
+        if (ft4_net_other(&tb[0], &cl[0])) { table_line(b, tb[0], cl[0]); net_line(122, b, 1, C_TEXT); }
+        net_line(136, "MOVE THE RADIO 3 KHZ OR MORE, THEN LISTEN AGAIN", 1, C_SUB);
+        for (i = 0; i < 2; i++) {
+            int y = 156 + i * 36;
+            if (i == net_sel) fill(60, y, 360, 30, IC_COL_SELECT);
+            text(80, y + 8, HOLD[i], 2, i == net_sel ? 0xFF000000u : C_TEXT);
+        }
+        net_line(250, "PRESS: CHOOSE   EXIT: LEAVE THE TABLE", 1, C_SUB);
+        return 1;
+    }
+    if ((k = ft4_net_tables(tb, cl, rg)) >= 2) {
+        net_line(108, "TABLES CALLING: CHOOSE ONE", 1, C_FOCUS);
+        for (i = 0; i < k; i++) {
+            int y = 122 + i * 30;
+            if (i == net_sel) fill(36, y, 408, 26, IC_COL_SELECT);
+            table_line(b, tb[i], cl[i]);
+            put_df(b + strlen(b), rg[i]);        /* 32 characters at most: 384 pixels */
+            text(48, y + 6, b, 2, i == net_sel ? 0xFF000000u : C_TEXT);
+        }
+        net_line(250, "PRESS: CHOOSE   EXIT: LEAVE THE TABLE", 1, C_SUB);
+        return 1;
+    }
+    if (ft4_net_other(&tb[0], &cl[0])) {
+        char *p = put_s(b, "ANOTHER TABLE HEARD: ");
+        table_line(p, tb[0], cl[0]);
+        net_line(net.role == MJN_HOST && net.n_req && net.state >= MJN_S_SETUP ? 236 : 222, b, 1, C_BAD);
+    }
+    return 0;
+}
+/* why the last line did not go out (net_err), in words; n: only a number to show behind it */
+static const char *net_why(int *n)
+{
+    *n = 0;
+    if (net_err == MJ_E_FREQ) return "CANNOT SEND: TX IS NOT ON THE RX FREQUENCY (SPLIT, DUP)";
+    if (net_err == IC_TX_E_MODE && !mjfm) return "CANNOT SEND: SET DV MODE, DATA TX AUTO, FAST DATA OFF, MY CALL";
+    if (net_err == IC_TX_E_INHIBIT) return ic_ui_two_bands() ? TWO_BANDS : "CANNOT SEND: NOT ALLOWED BY THE RADIO";
+    if (net_err == IC_TX_E_BUSY) return "NOT SENT: CHANNEL BUSY";
+    *n = net_err;
+    return "CANNOT SEND NOW, CODE ";
+}
+
 static void draw_net(void)
 {
-    char b[64], *p;
-    int i;
-    if (!netmode) mjfm = !ic_has("dv.read") || ic_setting_int("fm") != 0;   /* the IC-7300 (no DV): FM only */
-    title(mjfm ? "FM TABLE" : "DV TABLE");
+    char b[80], *p;
+    int i, n;
+    if (!netmode) {                              /* the radio: DV, FM or FT4 (the IC-7300: no DV) */
+        mjft4 = ic_setting_int("ft4") != 0;
+        mjfm = !mjft4 && (!ic_has("dv.read") || ic_setting_int("fm") != 0);
+    }
+    title(mjft4 ? "FT4 TABLE" : mjfm ? "FM TABLE" : "DV TABLE");
     p = put_s(b, "CALL ");
     put_s(p, net_call());
     if (!netmode) {
@@ -1827,10 +2099,11 @@ static void draw_net(void)
             text(80, y + 9, NETMENU[i], 2, i == net_sel ? 0xFF000000u : i < 2 && !mj_dvport_ready() ? IC_COL_TEXT_SUB : C_TEXT);
         }
         net_line(170, b, 2, C_TEXT);
-        if (net_sel == 3) fill(36, 196, 408, 16, IC_COL_SELECT);   /* the 4th row: DV or FM (the owner's C2); */
-                                                                   /* not chosen on the IC-7300 (no DV: FM only) */
-        net_line(200, mjfm ? "RADIO: FM. SENDS WITH VOICE MEMORY T6" : "RADIO: DV MODE, DV DATA TX AUTO, MY CALL", 1,
+        if (net_sel == 3) fill(36, 196, 408, 16, IC_COL_SELECT);   /* the 4th row: DV, FM or FT4 (the owner's C2) */
+        net_line(200, mjft4 ? "RADIO: FT4 (USB). SENDS WITH VOICE MEMORY T6"
+                      : mjfm ? "RADIO: FM. SENDS WITH VOICE MEMORY T6" : "RADIO: DV MODE, DV DATA TX AUTO, MY CALL", 1,
                  net_sel == 3 ? 0xFF000000u : C_SUB);
+        if (ic_ui_two_bands()) net_line(218, TWO_BANDS, 1, C_BAD);    /* before a table is opened (the IC-9700) */
         net_line(236, call_src == 1 ? "CALL: THE RADIO'S MY CALL SIGN"
                       : call_src == 2 ? "CALL: call= IN MAHJONG.SET (NO MY CALL SIGN)"
                                       : "SET MY CALL SIGN ON THE RADIO", 1, call_src ? C_SUB : C_BAD);
@@ -1840,9 +2113,18 @@ static void draw_net(void)
     net_line(34, b, 2, C_TEXT);
     p = put_s(b, netmode == 2 ? "WATCH" : net.role == MJN_HOST ? "HOST" : "GUEST");
     p = put_s(p, "  TABLE ");
-    put_i(p, net.table, 0);
+    p = put_i(p, net.table, 0);
+    if (mjft4 && ft4_net_region() >= 0) put_df(p, ft4_net_region());
     net_line(56, b, 2, C_SUB);
-    net_line(80, NETSTATE[net.state < 8 ? net.state : 6], 2, net.state >= MJN_S_ABORT ? C_BAD : C_FOCUS);
+    net_line(80, mjft4 && ft4_net_hold() ? (ft4_net_hold() == 2 ? "WAITING FOR YOUR CHOICE" : "LISTENING FIRST")
+                                          : NETSTATE[net.state < 8 ? net.state : 6], 2,
+             net.state >= MJN_S_ABORT ? C_BAD : C_FOCUS);
+    if (mjft4 && !net_bye && !net_menu && draw_ft4_other()) return;
+    if (net_bye == 1) {
+        net_line(108, "LEAVING: SENDING YOUR CALL SIGN", 2, C_FOCUS);
+        net_line(250, "PLEASE WAIT (25 S AT MOST)", 1, C_SUB);
+        return;
+    }
     if (net.state == MJN_S_OUT) {
         net_line(108, "YOUR RECORD OF THE GAME DIFFERS FROM", 1, C_SUB);
         net_line(120, "THE OTHERS': YOU ARE OUT OF THIS GAME", 1, C_SUB);
@@ -1860,7 +2142,7 @@ static void draw_net(void)
         net_line(108, "THE GAME BEGAN WITHOUT THIS STATION", 1, C_SUB);
         net_line(120, "THE HOST HAS BEEN ASKED (REQ)", 1, C_SUB);
     } else {
-        for (i = 0; i < net.ncall && i < 4; i++) net_line(108 + i * 22, net.call[i], 2, C_TEXT);
+        for (i = 0; i < net.ncall && i < 4; i++) net_line(108 + i * 22, station_name(i), 2, C_TEXT);
         if (net.state == MJN_S_SETUP) {
             p = put_s(b, "STEP ");
             p = put_i(p, net.next, 0);
@@ -1868,15 +2150,14 @@ static void draw_net(void)
             put_i(p, 1 + 2 * net.ncall, 0);
             net_line(200, b, 2, C_SUB);
         }
-        if (net.role == MJN_HOST && net.state == MJN_S_RECRUIT)
+        if (net.role == MJN_HOST && net.state == MJN_S_RECRUIT && !(mjft4 && ft4_net_hold()))
             net_line(236, "PRESS: START NOW (CPU IN EMPTY SEATS)", 1, C_FOCUS);
     }
     if (net_err && netmode == 1) {   /* the radio refused the last line: under everything else (the
                                       * menu rows end at 210, REQ is 222); 200 while START NOW is shown
                                       * (no STEP, no menu, no REQ then) */
-        int dvm = net_err == IC_TX_E_MODE && !mjfm;
-        p = put_s(b, dvm ? "CANNOT SEND: SET DV MODE, DATA TX AUTO, MY CALL" : "CANNOT SEND NOW, CODE ");
-        if (!dvm) put_i(p, net_err, 0);
+        p = put_s(b, net_why(&n));
+        if (n) put_i(p, n, 0);
         net_line(net.role == MJN_HOST && net.state == MJN_S_RECRUIT ? 200 : 236, b, 1, C_BAD);
     }
     if (net.role == MJN_HOST && net.n_req && net.state >= MJN_S_SETUP) {
@@ -1890,7 +2171,15 @@ static void draw_net(void)
 static void handle(uint32_t e)
 {
     int type = (int)(e >> 24), x = (int)(e >> 12 & 0xFFF), y = (int)(e & 0xFFF), d = (int)(e & 0xFFFFFF) - 2048, i;
+    uint16_t ft4_tb[4];                          /* the FT4 tables calling (SC_NET) */
+    const char *ft4_cl[4];
+    uint8_t ft4_rg[4];
     if (type == EV_TAP) ic_log_u32("mj.tap", (uint32_t)x << 16 | (uint32_t)y);
+    if (type != EV_QUIT && chat_here()) {        /* the chat: its panel takes everything while open */
+        chat_sync();
+        if (mj_chat->open) { mj_chat->event(type, x, y, d); return; }
+        if (type == EV_TAP && !prompt && mj_chat->hit(x, y)) { mj_chat->sel = 0; mj_chat->open = CH_PHRASE; full = 1; return; }
+    }
     if (type == EV_MODE || (type == EV_TAP && (screen == SC_GAME || screen == SC_RESULT) &&
                             (half_view() ? (y >= HALF_TOP && y < HALF_TOP + 12) : y < 22))) {
         if (screen == SC_GAME || screen == SC_RESULT) { set_half(!half); full = 1; }
@@ -1903,11 +2192,12 @@ static void handle(uint32_t e)
     }
     if (type == EV_QUIT) {                    /* the launcher: close from any screen, as EXIT would at the end */
         if (screen == SC_RULES) ic_settings_save();
-        if (netmode || screen == SC_NET) net_leave();
+        if (netmode || screen == SC_NET) { net_bye = 2; net_leave(); }   /* closing: no waiting */
         else if (screen == SC_GAME || screen == SC_RESULT) save_game();
         close_ui();
         return;
     }
+    if (type == EV_EXIT && net_bye == 1) return;   /* FT4 leaving: the call sign goes out first (25 s at most) */
     if (type == EV_EXIT) {
         if (screen == SC_RULES) { ic_settings_save(); screen = SC_MENU; full = 1; return; }
         if (screen == SC_SCORES) { screen = SC_MENU; full = 1; return; }
@@ -1951,12 +2241,16 @@ static void handle(uint32_t e)
         if (type == EV_PRESS || type == EV_TAP) { screen = SC_MENU; full = 1; }
         break;
     case SC_NET:
+        if (net_bye == 1) break;                 /* leaving: only EXIT (above) */
         if (!netmode) {
-            int rows = ic_has("dv.read") ? 4 : 3;   /* the IC-7300: no DV, so no DV/FM row to choose */
+            int rows = 4;                            /* HOST, JOIN, WATCH, the radio */
             if (type == EV_TURN) { net_sel = (net_sel + (d > 0 ? 1 : rows - 1)) % rows; full = 1; }
             if (type == EV_TAP) for (i = 0; i < rows; i++) if (i < 3 ? y >= 34 + i * 40 && y < 68 + i * 40 : y >= 192 && y < 216) { net_sel = i; type = EV_PRESS; }
-            if (type == EV_PRESS && net_sel == 3) {   /* the radio line: DV <-> FM, kept in MAHJONG.SET (fm) */
-                ic_setting_set("fm", mjfm ? "false" : "true");
+            if (type == EV_PRESS && net_sel == 3) {   /* the radio line: DV -> FM -> FT4 -> DV (the IC-7300: FM <-> FT4),
+                                                        * kept in MAHJONG.SET (fm, ft4) */
+                if (mjft4) { ic_setting_set("ft4", "false"); ic_setting_set("fm", ic_has("dv.read") ? "false" : "true"); }
+                else if (mjfm || !ic_has("dv.read")) ic_setting_set("ft4", "true");
+                else ic_setting_set("fm", "true");
                 ic_settings_save();
                 full = 1;
             } else if (type == EV_PRESS && (net_sel == 2 || mj_dvport_ready())) net_start(net_sel);   /* no sending yet: WATCH only */
@@ -1968,11 +2262,24 @@ static void handle(uint32_t e)
             c = net_sel == 1 && k == 2 ? 2 : net_sel;
             net_menu = 0;
             if (c == 0) screen = SC_GAME;
-            else if (c == 1) { mjn_new_table(&net); hu = 0; after_submit(); ic_log("mj.new_table"); }
+            else if (c == 1) { np.new_table(&net); hu = 0; after_submit(); ic_log("mj.new_table"); }
             else { net_leave(); return; }
             full = 1;
-        } else if (type == EV_PRESS && net.role == MJN_HOST && net.state == MJN_S_RECRUIT) {
-            mjn_start_now(&net);   /* the stations heard so far; the CPU takes the empty seats */
+        } else if (mjft4 && (ft4_net_hold() == 2 || ft4_net_tables(ft4_tb, ft4_cl, ft4_rg) >= 2)) {
+            int k = ft4_net_hold() == 2 ? 2 : ft4_net_tables(ft4_tb, ft4_cl, ft4_rg);
+            if (net_sel >= k) net_sel = 0;
+            if (type == EV_TURN) { net_sel = (net_sel + (d > 0 ? 1 : k - 1)) % k; full = 1; }
+            if (type == EV_TAP) for (i = 0; i < k; i++)
+                if (k == 2 && ft4_net_hold() == 2 ? y >= 156 + i * 36 && y < 186 + i * 36 : y >= 122 + i * 30 && y < 148 + i * 30) {
+                    net_sel = i; type = EV_PRESS;
+                }
+            if (type != EV_PRESS) break;
+            if (ft4_net_hold() == 2) { ft4_net_go(net_sel == 0); ic_log_u32("mj.ft4_go", (uint32_t)net_sel); }
+            else { ft4_net_pick(net_sel); ic_log_u32("mj.ft4_pick", (uint32_t)net_sel); }
+            net_sel = 0;
+            full = 1;
+        } else if (type == EV_PRESS && net.role == MJN_HOST && net.state == MJN_S_RECRUIT && !(mjft4 && ft4_net_hold())) {
+            np.start_now(&net);   /* the stations heard so far; the CPU takes the empty seats */
             ic_log_u32("mj.start_now", net.ncall);
         }
         break;
@@ -1986,11 +2293,15 @@ static void handle(uint32_t e)
         }
         break;
     case SC_FINAL:
-        if (type == EV_PRESS || type == EV_TAP) { net_leave(); screen = SC_MENU; menu_sel = 1; full = 1; }
+        if (type == EV_PRESS || type == EV_TAP) { net_leave(); if (!net_bye) { screen = SC_MENU; menu_sel = 1; } full = 1; }
         break;
     case SC_GAME:
         if (netmode == 2 && type == EV_TURN) { hu = (hu + (d > 0 ? 1 : 3)) & 3; full = 1; break; }   /* the onlooker: whose hand */
+        if (type == EV_TAP && !prompt && nbtn == 1 && btn_type[0] >= BT_AUTO_ON && x >= (half_view() ? hbtn_x(0) : btn_x(0))
+            && x < (half_view() ? hbtn_x(0) : btn_x(0)) + btn_wide(btn_type[0], half_view()) && y >= (half_view() ? HAND_Y_HALF : BTN_Y)
+            && y < (half_view() ? HAND_Y_HALF + HB_H + 2 : BTN_Y + BTN_H)) { auto_toggle(); break; }    /* at any time */
         if (!mj_waiting) break;
+        au.at = ic_tick_count();
         if (prompt) {
             int old = prompt_focus;
             if (type == EV_TURN) prompt_focus = (prompt_focus + (d > 0 ? 1 : npopt - 1)) % npopt;
@@ -2017,7 +2328,7 @@ static void handle(uint32_t e)
                 if (x >= slot_x(i) && x < slot_x(i) + slot_w() && y >= slot_y() && y < slot_y() + slot_h()) { focus = i; type = EV_PRESS; }
             for (i = 0; i < nbtn; i++) {
                 int bx = half_view() ? hbtn_x(i) : btn_x(i), by = half_view() ? HAND_Y_HALF : BTN_Y;
-                int bw = half_view() ? HB_W : BTN_W, bh = half_view() ? HB_H + 2 : BTN_H;
+                int bw = btn_wide(btn_type[i], half_view()), bh = half_view() ? HB_H + 2 : BTN_H;
                 if (x >= bx && x < bx + bw && y >= by && y < by + bh) { focus = ndisp + i; type = EV_PRESS; }
             }
         }
@@ -2057,10 +2368,13 @@ static void worker(void *arg)
         }
         if (!mj_ui_on || ic_launcher_open()) { ic_sleep_ms(50); continue; }
         if (ic_launcher_epoch() != epoch) { epoch = ic_launcher_epoch(); full = 1; }
-        if (mj_force_screen) { screen = (int)mj_force_screen; mj_force_screen = 0; full = 1; }   /* tests */
+        if (mj_force_screen) { screen = (int)mj_force_screen; mj_force_screen = 0; full = 1; res_at = ic_tick_count(); }   /* tests */
         if (mj_redraw) { mj_redraw = 0; full = 1; }
         mj_fmport_work(netmode && mjfm);
+        mj_ft4_work();                           /* the FT4 table's receiver (ui_ft4.c) */
+        if (net_bye == 1 && ft4_net_bye_done()) { net_bye = 2; net_leave(); }   /* my call sign is out: leave */
         if (netmode) net_tick();
+        if (screen == SC_NET && ic_ui_two_bands() != two_was) { two_was = ic_ui_two_bands(); full = 1; }   /* TWO_BANDS */
         if (ic_tick_count() - log_at > 3200u) { log_at = ic_tick_count(); mj_dvport_log(); }   /* received lines to SD */
         while (pop(&e)) handle(e);
         if (screen == SC_GAME) step_game();

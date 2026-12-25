@@ -8,6 +8,7 @@
  * setting. The code is the APRS module's (mods/aprs/src, aprs_send.c's voice-memory handling). */
 #include <stdint.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_afsk.h"
 #include "aprs_rx.h"
 #include "aprs_tx.h"
@@ -136,13 +137,18 @@ static void put32(uint8_t *p, uint32_t v)
 static int write_silence(const char *p, uint32_t ms)
 {
     static const uint8_t head[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
-                                     16, 0, 0, 0, 1, 0, 1, 0, 0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0,
+                                     16, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                      2, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
-    const uint32_t bytes = ms * 16u;                 /* 8 kHz, 16 bits */
+    const uint32_t rate = ic_voice_tx_wav_rate();    /* the one the radio takes (IC-9700: 16 kHz); the sound itself */
+    const uint32_t bytes = rate / 1000u * ms * 2u;   /* goes through audio.tx, 8 kHz on every radio. 16 bits */
+    if (!rate)
+        return 0;
     uint8_t h[44];
     for (uint32_t i = 0; i < 44u; i++)
         h[i] = head[i];
     put32(h + 4, 36u + bytes);
+    put32(h + 24, rate);
+    put32(h + 28, rate * 2u);
     put32(h + 40, bytes);
     int f = ic_file_open(p, 1);
     if (f < 0)
@@ -158,12 +164,18 @@ static int write_silence(const char *p, uint32_t ms)
     return ic_file_close(f) == 0 && ok;
 }
 
-static void rescan(uint32_t ch, int want)
+/* until the memory is want, or also: a second answer that will do (the user's file may be one the radio
+ * does not take, 2: put back as it was all the same) */
+static void rescan(uint32_t ch, int want, int also)
 {
     for (int i = 0; i < 100 && !ic_voice_tx_rescan(); i++)
         ic_sleep_ms(50);
-    for (int i = 0; i < 100 && ic_voice_tx_memory(ch) != want; i++)
+    for (int i = 0; i < 100; i++) {
+        const int m = ic_voice_tx_memory(ch);
+        if (m == want || m == also)
+            return;
         ic_sleep_ms(50);
+    }
 }
 
 static void restore_ch(uint32_t ch)
@@ -183,7 +195,7 @@ static void restore_ch(uint32_t ch)
             return;                                  /* keep the copy and the marker */
         if (m == 'B')
             ic_file_delete(bak);
-        rescan(ch, m == 'B' ? 0 : 1);
+        rescan(ch, m == 'B' ? 0 : 1, m == 'B' ? 2 : 1);
     }
     ic_file_delete(inf);
 }
@@ -214,11 +226,14 @@ int ic_afsk_prepare(uint32_t channel, uint32_t seconds)
     if (ic_file_close(f) != 0 || !ok)
         return 0;
     ic_file_delete(vpath);
+    if (d >= 0)
+        rescan(channel, 1, 1);                       /* seen empty first: else the 0 of the user's file is taken for ours,
+                                                      * and a request in the middle of the reading finds no file */
     if (!write_silence(vpath, seconds * 1000u)) {
         ic_log("afsk.voice_write_failed");
         return 0;
     }
-    rescan(channel, 0);
+    rescan(channel, 0, 0);
     ch_prepared = channel;
     return ic_voice_tx_memory(channel) == 0;
 }

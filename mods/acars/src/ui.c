@@ -20,7 +20,7 @@ volatile uint32_t acars_draws;              /* parts drawn (the tests read it) *
 
 void ui_open(void)
 {
-    ok = (uint32_t)ic_overlay_open(0, 272);
+    ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
     ic_log_u32("acars.colours", ok ? (uint32_t)ic_gfx_colors() : 0u);
 }
 
@@ -56,8 +56,8 @@ static uint32_t num(char *o, uint32_t v)
 
 static void frame(void)
 {
-    ic_gfx_fill(0, UI_TOP, 480, UI_H, IC_COL_BG);
-    ic_gfx_fill(0, UI_TOP, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, UI_H, IC_COL_BG);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, 1, IC_COL_FRAME);
     ic_gfx_fill(121, UI_TOP + 1u, 1, UI_H - 1u, IC_COL_FRAME);
     /* the list's heading */
     ic_gfx_text(UI_AIRCRAFT_X, UI_HEAD_Y, "AIRCRAFT", 1, IC_COL_TEXT_SUB);
@@ -212,14 +212,14 @@ static void row(const struct ui_state *s, uint32_t i)
     const uint32_t y = UI_ROW_Y + UI_ROW_H * i;
     const struct ac_table *t = s->t;
     if (!t) {
-        ic_gfx_fill(UI_LIST_X, y, 480u - UI_LIST_X, UI_ROW_H, IC_COL_BG);
+        ic_gfx_fill(UI_LIST_X, y, IC_SCREEN_W - UI_LIST_X, UI_ROW_H, IC_COL_BG);
         if (i == 0)
             ic_gfx_text(UI_AIRCRAFT_X, y + 1u, "NO MEMORY", 2, IC_COL_WARN);
         return;
     }
     const uint32_t at = s->top + i;
     if (at >= t->n) {
-        ic_gfx_fill(UI_LIST_X, y, 480u - UI_LIST_X, UI_ROW_H, IC_COL_BG);
+        ic_gfx_fill(UI_LIST_X, y, IC_SCREEN_W - UI_LIST_X, UI_ROW_H, IC_COL_BG);
     } else {
         const uint32_t slot = t->order[at];
         const struct ac_entry *e = &t->e[slot];
@@ -288,7 +288,7 @@ static void bottom(const struct ui_state *s)
 {
     const struct ac_table *t = s->t;
     const uint32_t n = t ? t->n : 0u;
-    ic_gfx_fill(UI_LIST_X, UI_ROW_Y + UI_ROW_H * AC_ROWS, 480u - UI_LIST_X, UI_TOP + UI_H - (UI_ROW_Y + UI_ROW_H * AC_ROWS), IC_COL_BG);
+    ic_gfx_fill(UI_LIST_X, UI_ROW_Y + UI_ROW_H * AC_ROWS, IC_SCREEN_W - UI_LIST_X, UI_TOP + UI_H - (UI_ROW_Y + UI_ROW_H * AC_ROWS), IC_COL_BG);
     ic_ui_button(UI_DETAIL_X, UI_BOT_Y, UI_DETAIL_W, UI_BOT_H, IC_BTN_DARK, s->sel >= 0 ? IC_STATE_NORMAL : IC_STATE_OFF, 0, 0);
     ic_gfx_text(UI_DETAIL_X + 9u, UI_BOT_Y + 5u, "DETAIL", 2, s->sel >= 0 ? IC_COL_TEXT : IC_COL_TEXT_OFF);
     /* the channel (the radio's frequency) and when the last message came */
@@ -406,8 +406,8 @@ static void detail(const struct ui_state *s)
 {
     char b[UI_DETAIL_COLS + 1u];
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     ic_gfx_text(205, 5, "DETAIL", 2, IC_COL_TEXT);
     if (!s->t || s->sel < 0)
         ic_ui_side_buttons(0, 0, 1);
@@ -453,7 +453,7 @@ static void detail(const struct ui_state *s)
         ic_gfx_fill(4, UI_DB_Y - 4u, 408, 1, IC_COL_FRAME);
         db_block(s);
     }
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     shown = 1;
 }
@@ -477,7 +477,7 @@ static void ask(const struct ui_state *s)
     for (const char *t = " MHz AM?"; *t; )
         *p++ = *t++;
     *p = 0;
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_clear();
     ic_ui_dialog(b, "YES", "NO", -1);
     ic_overlay_show(1);
@@ -601,7 +601,7 @@ int ui_hit(uint32_t x, uint32_t y, uint32_t *row_out)
             return UI_HIT_FREQ;
         if (x >= UI_UP_X - 2u && x < UI_UP_X + UI_ARROW_W + 2u)
             return UI_HIT_UP;
-        if (x >= UI_DOWN_X - 2u && x < 480u)
+        if (x >= UI_DOWN_X - 2u && x < IC_SCREEN_W)
             return UI_HIT_DOWN;
     }
     return UI_HIT_NONE;

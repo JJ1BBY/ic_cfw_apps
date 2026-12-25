@@ -103,7 +103,7 @@ void msgui_draw_list(const struct msgui *u, int force)
     btn(110, MSGUI_BOT_Y, 124, MSGUI_BOT_H, has ? IC_STATE_NORMAL : IC_STATE_OFF, "REPLY");
     btn(240, MSGUI_BOT_Y, 136, MSGUI_BOT_H, waits ? IC_STATE_NORMAL : IC_STATE_OFF, "CANCEL");
     ui_side(u->top > 0, u->top + MSGUI_ROWS < n, 1);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     aprs_layout_seq++;
     aprs_draws++;
@@ -132,7 +132,7 @@ static void kb_input(const struct msgui *u)
     uint32_t n = 0;
     while (k->text[n])
         n++;
-    ic_gfx_fill(0, 0, 480, KB_Y - 2u, IC_COL_BG);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, KB_Y - 2u, IC_COL_BG);
     p = ui_put(b, "TO ");
     p = ui_put(p, k->to);
     if (k->field == KB_TO)
@@ -194,7 +194,7 @@ void msgui_draw_kb(const struct msgui *u, int force)
             kb_bottom(code, &x, &w);
             btn(x, KB_BOT_Y, w, KB_BOT_H, IC_STATE_NORMAL, code == KB_SYM && k->sym ? "ABC" : bot[code - KB_CANCEL]);
         }
-        ic_overlay_window(0, 272);
+        ic_overlay_window(0, IC_SCREEN_H);
         ic_overlay_show(1);
     }
     kb_input(u);

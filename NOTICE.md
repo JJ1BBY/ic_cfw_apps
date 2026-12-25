@@ -2,12 +2,12 @@
 
 ## Unofficial / 非公式
 
-This project is not affiliated with, made, endorsed or supported by Icom Inc. "Icom", "アイコム", "IC-705"
-and "IC-7300" are trademarks or registered trademarks of Icom Inc. They are used only to identify the
+This project is not affiliated with, made, endorsed or supported by Icom Inc. "Icom", "アイコム", "IC-705",
+"IC-7300" and "IC-9700" are trademarks or registered trademarks of Icom Inc. They are used only to identify the
 radios this project's modules run on. "Arm" is a trademark of Arm Limited; "Renesas" and "RZ/A1H" of
 Renesas Electronics Corporation.
 
-このプロジェクトは、アイコム株式会社とは関係がなく、同社が作ったもの、認めたもの、支援するものではありません。「Icom」「アイコム」「IC-705」「IC-7300」はアイコム株式会社の商標または登録商標で、このプロジェクトのモジュールが動く無線機を示すためだけに使っています。「Arm」は Arm Limited の、「Renesas」「RZ/A1H」はルネサス エレクトロニクス株式会社の商標です。
+このプロジェクトは、アイコム株式会社とは関係がなく、同社が作ったもの、認めたもの、支援するものではありません。「Icom」「アイコム」「IC-705」「IC-7300」「IC-9700」はアイコム株式会社の商標または登録商標で、このプロジェクトのモジュールが動く無線機を示すためだけに使っています。「Arm」は Arm Limited の、「Renesas」「RZ/A1H」はルネサス エレクトロニクス株式会社の商標です。
 
 ## No firmware, no Icom material / ファームウェアと Icom の資料は入っていない
 

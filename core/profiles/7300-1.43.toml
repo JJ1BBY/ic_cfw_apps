@@ -2,7 +2,7 @@
 # comes from this project's own analysis; it holds addresses and facts only, no bytes of Icom's firmware.
 # The resident part is built for this version alone: the addresses are written here, not searched
 # for at run time; another program (another SHA-256) has no profile and is refused by the build.
-# Transmitting (CLAUDE.md, the owner's rules of 2026-12-16): only the
+# Transmitting (the owner's rules of 2026-12-16): only the
 # radio's own voice TX (its start and stop entries), the sound it sends replaced on the way to the
 # modulator (audio.tx), and the radio's own "may transmit" judgement read before. Nothing here
 # changes a frequency, a mode, the power, the transmit range or the radio's own checks.
@@ -30,6 +30,7 @@ code_end = 0x20390000
 # IC-7300 has no known free uncached RAM), the colour layer's buffer.
 heap_a = [0x20600000, 0x20700000]
 heap_b = [0x20700000, 0x20740000]
+heap_b_cached = true
 
 # The SDK on this radio: module files of format 4 only; permissions
 # not joined to this firmware yet (the modules that use them are refused at build and at load);
@@ -334,6 +335,7 @@ state = 0x203902CB
 table = 0x203DC916
 rescan = 0x2006A3AC
 rescan_busy = 0x2006A410
+wav_rate = 8000                        # the files' sample rate (ic_voice_tx_wav_rate)
 
 # The radio's state, read only.
 [radio]
@@ -372,6 +374,9 @@ tx_state = 0x203903F0
 # was not keyed (the state machine stopped right after this call) [V]. Its 18 functions store only
 # through a pointer argument (0x20013130) [G: a walk of the BL calls].
 tx_check = 0x2001344C
+# The frequency a transmission would go out on (split counted): 0x200623D8, the function that judgement
+# asks: ARM, no arguments, only reads [V disassembly; V emulator: the SPLIT key]. Read only.
+tx_freq = 0x200623D8
 # 32-bit milliseconds since power-on: +1000 a second, every store by 0x20062F88 (the OS tick) [V emulator]
 ms_counter = 0x203903C4
 
@@ -533,6 +538,9 @@ select = 0x20390222
 load = 0x2004E220
 active = 0x203DC94E
 unload = 0x2004E2A4
+# reads the five names and which one is in use from the EEPROM; the PRESET screen calls it as it opens, nothing
+# before does: `active` is 0 until then [V disassembly, emulator 2026-12-25]
+list = 0x2004C4F4
 
 # Loading a preset (0x2004D1C8): the call that reads the preset's 46-byte record from the EEPROM
 # (0x2001E510(address 0x20 + 46 n, buffer, 46)).
@@ -553,3 +561,15 @@ writable = { bytes = 46, allow = { "1" = [0, 1] } }
 data = 0x20396CBE
 set_freq = 0x2000BE30
 set_mode = 0x2000C074
+
+# A module's own button in the mode list (ic705_radio.h ic_mode_button_*; FT8's [FT8]): the empty
+# place above the return button, in that button's look.
+# Measured on the emulator's screen; from / to / face / cover / text: see sdk/include/ic705_radio.h.
+[mode_button]
+from = [390, 220, 77, 43]
+to = [390, 171]
+face = 400
+cover = [402, 61]
+text = [428, 185]
+hit = [390, 171, 467, 214]
+close = [430, 237]

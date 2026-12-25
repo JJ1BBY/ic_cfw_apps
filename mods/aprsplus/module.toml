@@ -5,8 +5,9 @@ short = "APRSP"                   # the settings file C:\IC-705\APRSP.SET
 version = "0.0.1"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "FM で受けた音から APRS（1200 bps、AFSK、AX.25）のパケットを取り出し、画面の下の 120 px に受けた局の一覧（新しい順：時刻、局、距離と方角、コメントの頭）を出す。[DETAIL] で位置・グリッド・速さ・コメント全文・生のパケット。自分あてのメッセージ（設定 mycall）はオレンジで知らせる。受けたパケットは C:\\IC-705\\APRS\\LOG.TXT に 1 行ずつ書く（フォルダーが要る）。送信：自局の位置のビーコン（ボイス送信 T7 の音を差し替える。始めるたびに送信は切。）。始めたとき設定 freq の周波数にいなければ「TUNE 144.660 MHz FM?」と聞き、YES のときだけ周波数と FM（FIL1）を CI-V と同じ道で合わせる。APRS PLUS は APRS RX と同じソースに、ひとりでに送るビーコン（設定 beacon の間隔、画面の [AUTO] で入れる。始めるたびに切）を足したもの。"
-sdk = ">=0.2, <0.3"
+description = "FM で受けた音から APRS（1200 bps、AFSK、AX.25）のパケットを取り出し、画面の下の 120 px に受けた局の一覧（新しい順：時刻、局、距離と方角、コメントの頭）を出す。[DETAIL] で位置・グリッド・速さ・コメント全文・生のパケット。自分あてのメッセージ（設定 mycall）はオレンジで知らせる。受けたパケットは C:\\IC-705\\APRS\\LOG.TXT に 1 行ずつ書く（フォルダーが要る）。送信：自局の位置のビーコン（ボイス送信 T7 の音を差し替える。始めるたびに送信は切）。始めたとき設定 freq の周波数にいなければ「TUNE 144.660 MHz FM?」と聞き、YES のときだけ周波数と FM（FIL1）を CI-V と同じ道で合わせる。APRS PLUS は APRS RX と同じソースに、ひとりでに送るビーコン（設定 beacon の間隔、画面の [AUTO] で入れる。始めるたびに切）を足したもの。"
+sdk = ">=0.2.3, <0.3"
+models = ["ic705", "ic9700"]   # one file for both
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -63,7 +64,8 @@ ram_bytes = 12288
 # "tx": a beacon through the radio's voice TX (T7), off at every start.
 # "radio.tune": the frequency and FM after YES, and FM (FIL1) just before a beacon
 [permissions]
-list = ["tx", "afsk", "net", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+list = ["tx", "afsk", "net", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd"]
+optional = ["gps.read"]                  # without a GPS receiver: the settings' lat / lon, or the radio's own typed position
 
 [[settings]]
 key = "freq"

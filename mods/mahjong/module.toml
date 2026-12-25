@@ -1,5 +1,5 @@
 [module]
-models = ["ic705", "ic7300"]   # one file for both: the IC-7300 has no DV, so dv.read is optional
+models = ["ic705", "ic7300", "ic9700"]   # one file for all: the IC-7300 has no DV, so dv.read is optional
                                  # there the table is FM only (ic_has)
 id = "org.ic705cleanroom.mahjong"
 name = "MAHJONG（4 人麻雀、開発中）"
@@ -7,8 +7,8 @@ short = "MAHJONG"                 # the settings file C:\IC-705\MAHJONG.SET
 version = "0.1.0"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "4 人のリーチ麻雀（自分と CPU 3 人）。全画面の色の層に卓を描く。MULTI を回して牌を選び、押すか牌を触って打つ。鳴き・ロンは箱で聞く。牌の絵は SD の C:\\IC-705\\MJTILES.BIN（tools/mahjong/tiles.py が作る。無ければ文字の牌）。途中の対局は C:\\IC-705\\MJSAVE.BIN、上位 10 位は C:\\IC-705\\MJHISC.BIN。EXIT で対局を保存して閉じる。DV TABLE（DV モードの 4 人打ちと観戦）は、卓の行を本体の DV のスローデータで送る（共通の送信の口 IC_TX_DV、本体の「DV データ送信」がオートのとき。章）。周波数とモードは変えない。音は使わない。"
-sdk = ">=0.2, <0.3"
+description = "4 人のリーチ麻雀（自分と CPU 3 人）。全画面の色の層に卓を描く。MULTI を回して牌を選び、押すか牌を触って打つ。鳴き・ロンは箱で聞く。牌の絵は SD の C:\\IC-705\\MJTILES.BIN（tools/mahjong/tiles.py が作る。無ければ文字の牌）。途中の対局は C:\\IC-705\\MJSAVE.BIN、上位 10 位は C:\\IC-705\\MJHISC.BIN。EXIT で対局を保存して閉じる。DV TABLE（DV モードの 4 人打ちと観戦）は、卓の行を本体の DV のスローデータで送る（共通の送信の口 IC_TX_DV、本体の「DV データ送信」がオートのとき）。周波数とモードは変えない。音は使わない。"
+sdk = ">=0.2.3, <0.3"                     # the IC-9700's sending; ic_ui_two_bands
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -20,6 +20,8 @@ libraries = ["afsk"]                      # the FM path; AFSK.ICL into heap_a
 "ui.tick" = "on_tick"
 "touch.event" = "on_touch"
 "key.filter" = "on_key"
+"audio.rx" = "on_ft4_audio"               # the FT4 table's receive audio (ui_ft4.c; integer only)
+"audio.tx" = "on_ft4_tx"                  # and its sending (the voice TX's audio replaced while it sends)
 "dv.slowdata" = "on_dv_slowdata"          # D-STAR slow data received (resident part)
 
 [launcher]
@@ -32,13 +34,34 @@ modes = ["any"]
 [resources]
 code_bytes = 57088
 ram_bytes = 16384
+fw_heap_bytes = 32768                     # the FT4 receiver's waterfall (27,456 B), parts/ft4_glue.c
 # the variables outside the module area: with the table over the air the
 # module does not fit otherwise
 variables = "heap"
 
 [permissions]
-list = ["thread", "heap", "log", "ui.draw", "ui.input", "sd", "settings", "time.read", "tx", "radio.read", "afsk"]
-optional = ["dv.read"]                    # the IC-705 only; its hook dv.slowdata goes with it
+list = ["thread", "heap", "log", "ui.draw", "ui.input", "sd", "settings", "time.read", "tx", "radio.read", "afsk", "parts", "fpu", "libc", "audio.read", "heap.firmware"]
+optional = ["dv.read"]                    # not on the IC-7300; its hook dv.slowdata goes with it
+
+# the table over the air (DV and FM) is a part read when a table is chosen: the module area keeps the game; parts/ is not built into the module
+[parts]
+room = 37888                              # MJFT4 (wave generator, watching, new table, THINK, audio ranges) 36,8xx B; MJNET 13,344 B (2026-12-22)
+
+[[part]]
+file = "MJFT4"                            # the FT4 table
+sources = ["parts/ft4_table.c", "parts/ft4_signal.c", "parts/ft4_glue.c",
+           "third_party/ft8_lib/ft8/*.c", "third_party/ft8_lib/common/monitor.c",
+           "third_party/ft8_lib/fft/kiss_fft.c", "third_party/ft8_lib/fft/kiss_fftr.c"]
+include = ["third_party/ft8_lib"]         # ft8_lib (MIT, KISS FFT BSD-3-Clause), approved by the owner 2026-11-28
+exports = ["mjt_init", "mjt_start_now", "mjt_new_table", "mjt_send", "mjt_heard", "mjf_rx_new", "mjf_rx_frame", "mjf_rx_feed",
+           "mjf_rx_decode", "mjf_tones_msg", "mjf_tones_text", "ft4_mem_reset", "mjf_gen_start", "mjf_gen_next", "mjt_events",
+           "mjt_go", "mjt_pick", "mjf_rx_tune"]
+
+[[part]]
+file = "MJNET"
+sources = ["parts/mj_net.c", "parts/mj_chat.c", "parts/chat_ui.c"]   # with the chat
+exports = ["mjn_init", "mjn_poll", "mjn_need_choice", "mjn_choose", "mjn_start_now", "mjn_new_table",
+           "mjn_waiting_for", "mjc_open"]
 
 # the rules screen (RULES) changes these and saves them; a new game takes them
 [[settings]]
@@ -115,6 +138,12 @@ max = 8
 key = "fm"
 type = "bool"
 label = "卓の通り道を FM（1200 bps の AFSK、ボイス送信のメモリー T6）にする。切なら DV（IC-705 だけ。IC-7300 は DV がないので、いつも FM）"
+default = false
+
+[[settings]]
+key = "ft4"
+type = "bool"
+label = "卓の通り道を FT4（USB、ボイス送信のメモリー T6）にする。入なら fm より先"
 default = false
 
 [[settings]]

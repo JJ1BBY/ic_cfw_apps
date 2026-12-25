@@ -7,10 +7,12 @@
 #include <math.h>
 #include <stdint.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_ui.h"
 #include "sky.h"
 #include "msh.h"
 #include "echo.h"
+#include "freqs.h"
 #include "ui.h"
 
 #define FILE_MAX 65536u
@@ -36,18 +38,21 @@ static uint32_t cfg_echo = 1, cfg_echo_log = 1, cfg_dial_hz = 53754000u, cfg_ton
 static uint32_t cfg_kind = ECHO_TONE, cfg_mode = 1;
 
 /* the frequency list: built in, or the card's C:\IC-705\METEOR\FREQS.TXT
- * ("name,dial MHz,mode,TONE|WIDE,tone Hz,threshold dB" a line; # = a note).
+ * ("name,dial MHz,mode,TONE|WIDE,tone Hz,threshold dB" a line; # = a note;
+ * freqs.c reads the lines).
  * Choosing one tunes the radio (frequency, band and mode, as CI-V does). */
-struct freq_entry { char name[14]; uint32_t dial_hz; uint8_t mode, kind, thr; uint16_t tone; };
 static const char freqs_path[] = "C:\\IC-705\\METEOR\\FREQS.TXT";
-static const struct freq_entry builtin[] = {
+/* The entries this radio can receive are taken. A new one goes to the end: the setting echo_entry is a
+ * number in this list. */
+static const struct meteor_freq builtin[] = {
     { "FUKUI 53.755", 53754000u, 1, ECHO_TONE, 10, 1000 },  /* JH9YYA's beacon, as a 1000 Hz tone in USB */
     { "FUKUI 53.750", 53749000u, 1, ECHO_TONE, 10, 1000 },  /* the same if it is on 53.750 (sources differ) */
     { "MSK144 6M", 50260000u, 1, ECHO_WIDE, 4, 0 },         /* the 6 m MS calling frequency (QEX 2017) */
     { "MSK144 10M", 28145000u, 1, ECHO_WIDE, 4, 0 },        /* MSQP's 10 m frequency */
     { "NCDXF 28.200", 28199000u, 1, ECHO_TONE, 10, 1000 },  /* the beacon network's 10 m frequency */
+    { "MSK144 2M", 144440000u, 1, ECHO_WIDE, 4, 0 },        /* as stations in Japan use it (the owner, 2026-12-25) */
 };
-static struct freq_entry freqs[UI_FREQS];
+static struct meteor_freq freqs[UI_FREQS];
 static uint32_t n_freqs, active;
 static volatile int32_t pick_freq = -1;     /* asked by the list page (touch) */
 static volatile uint32_t freq_changed;      /* the worker re-reads the entry */
@@ -85,6 +90,7 @@ volatile int32_t meteor_cursor_min;         /* the chosen peak, UTC minutes (tes
 volatile uint32_t meteor_cursor_iau;        /* the chosen shower's IAU number (tests) */
 volatile int32_t meteor_now_alt, meteor_now_az;   /* the chosen radiant now, from here (tests) */
 static volatile uint32_t want, redo, cursor_set, started_thread;
+static volatile uint32_t place_ask;         /* started: the place and the time now, not at the next minute */
 static volatile int32_t step;               /* cursor moves asked by the touches */
 static volatile int32_t row_pick = -1;
 static uint32_t touching;
@@ -122,31 +128,6 @@ static char *putn(char *p, int32_t v)
 static int32_t iround(double v)
 {
     return (int32_t)(v < 0.0 ? v - 0.5 : v + 0.5);
-}
-
-/* "53.754": MHz -> Hz, 0 = not a frequency */
-static uint32_t parse_mhz(const char *s)
-{
-    uint32_t mhz = 0, frac = 0, digits = 0, any = 0;
-    if (!s)
-        return 0;
-    while (*s == ' ')
-        s++;
-    while (*s >= '0' && *s <= '9') {
-        mhz = mhz * 10u + (uint32_t)(*s++ - '0');
-        any = 1;
-    }
-    if (*s == '.')
-        for (s++; *s >= '0' && *s <= '9'; s++)
-            if (digits < 6u) {
-                frac = frac * 10u + (uint32_t)(*s - '0');
-                digits++;
-            }
-    while (digits < 6u) {
-        frac *= 10u;
-        digits++;
-    }
-    return any && mhz > 0u && mhz < 1000u ? mhz * 1000000u + frac : 0u;
 }
 
 void on_audio(const int16_t *x)
@@ -201,7 +182,7 @@ static int parse_deg(const char *s, double lim, double *out)
 static double cfg_lat = 35.68, cfg_lon = 139.77;
 static int32_t cfg_tz = 9;
 static double here_lat, here_lon;
-static uint32_t gps_ok;
+static uint32_t gps_ok;                     /* the place: 0 the settings', 1 a GPS fix, 2 the radio's MY Position */
 
 /* the time now in UTC minutes, and the local offset (from GPS when it has a
  * fix: the radio's clock is UTC plus its time-zone setting) */
@@ -212,7 +193,7 @@ static int32_t now_utc(void)
     ic_clock(&c);
     const int32_t local = sky_minutes(c.year, c.month ? c.month : 1u, c.day ? c.day : 1u, c.hour, c.min);
     int32_t tz = cfg_tz * 60;
-    gps_ok = (uint32_t)ic_gps_fix(&g);
+    gps_ok = ic_gps_fix(&g) == 1 ? 1u : 0u;     /* -1 on a radio without gps.read (optional): g is not filled */
     if (gps_ok) {
         here_lat = g.lat_e7 / 1e7;
         here_lon = g.lon_e7 / 1e7;
@@ -221,8 +202,15 @@ static int32_t now_utc(void)
         if (d > -15 * 60 && d < 15 * 60)
             tz = iround(d / 60.0) * 60;     /* whole hours (the fix may be a little old) */
     } else {
-        here_lat = cfg_lat;
-        here_lon = cfg_lon;
+        int32_t la, lo;
+        if (ic_my_position(&la, &lo) == 1) {    /* typed into the radio's own menu (IC-9700): 2 */
+            gps_ok = 2u;
+            here_lat = la / 1e7;
+            here_lon = lo / 1e7;
+        } else {
+            here_lat = cfg_lat;
+            here_lon = cfg_lon;
+        }
     }
     meteor_tz_min = tz;
     return local - tz;
@@ -670,7 +658,7 @@ static const char *mode_name(uint32_t m)
 
 static void freq_text(uint32_t i)
 {
-    const struct freq_entry *f = &freqs[i];
+    const struct meteor_freq *f = &freqs[i];
     char *p = echo_ui.value[i];
     const uint32_t khz = f->dial_hz / 1000u;
     p = putn(p, (int32_t)(khz / 1000u));
@@ -693,47 +681,6 @@ static void freq_text(uint32_t i)
     echo_ui.name[i][k] = 0;
 }
 
-/* one line of FREQS.TXT: 1 = an entry */
-static int freq_parse(const char *s, struct freq_entry *f)
-{
-    char field[6][16];
-    uint32_t n = 0, k = 0;
-    for (; *s && *s != '\r' && *s != '\n'; s++) {
-        if (*s == ',') {
-            if (n < 6u)
-                field[n][k < 15u ? k : 15u] = 0;
-            n++;
-            k = 0;
-            continue;
-        }
-        if (n < 6u && k < 15u)
-            field[n][k++] = *s;
-    }
-    if (n < 6u)
-        field[n][k < 15u ? k : 15u] = 0;
-    n++;
-    if (n < 4u || field[0][0] == 0 || field[0][0] == '#')
-        return 0;
-    const uint32_t hz = parse_mhz(field[1]);
-    if (!hz)
-        return 0;
-    for (k = 0; k < 13u && field[0][k]; k++)
-        f->name[k] = field[0][k];
-    f->name[k] = 0;
-    f->dial_hz = hz;
-    const char *m = field[2];
-    f->mode = (uint8_t)(m[0] == 'L' ? 0 : m[0] == 'A' ? 2 : m[0] == 'C' ? 3 : m[0] == 'F' ? 5 : 1);
-    f->kind = (uint8_t)(field[3][0] == 'W' ? ECHO_WIDE : ECHO_TONE);
-    uint32_t tone = 0, thr = 0;
-    for (const char *q = n > 4u ? field[4] : ""; *q >= '0' && *q <= '9'; q++)
-        tone = tone * 10u + (uint32_t)(*q - '0');
-    for (const char *q = n > 5u ? field[5] : ""; *q >= '0' && *q <= '9'; q++)
-        thr = thr * 10u + (uint32_t)(*q - '0');
-    f->tone = (uint16_t)(tone >= 300u && tone <= 2700u ? tone : 1000u);
-    f->thr = (uint8_t)(thr >= 2u && thr <= 30u ? thr : f->kind == ECHO_WIDE ? 4u : 10u);
-    return 1;
-}
-
 static void freqs_load(void)
 {
     n_freqs = 0;
@@ -745,7 +692,7 @@ static void freqs_load(void)
         if (got > 0) {
             buf[got] = 0;
             for (const char *s = buf; *s && n_freqs < UI_FREQS; ) {
-                if (freq_parse(s, &freqs[n_freqs]))
+                if (meteor_freq_line(s, &freqs[n_freqs]))
                     n_freqs++;
                 while (*s && *s != '\n')
                     s++;
@@ -757,7 +704,8 @@ static void freqs_load(void)
     }
     if (!n_freqs) {
         for (uint32_t i = 0; i < sizeof builtin / sizeof builtin[0]; i++)
-            freqs[n_freqs++] = builtin[i];
+            if (ic_rx_covers(builtin[i].dial_hz))       /* also when it is not known (-1): the radio answers */
+                freqs[n_freqs++] = builtin[i];
     }
     for (uint32_t i = 0; i < n_freqs; i++)
         freq_text(i);
@@ -889,9 +837,10 @@ static void worker(void *arg)
                 again = 1;
             }
         }
-        /* once a minute (the radio's clock): the time, the position, the time zone */
+        /* once a minute (the radio's clock), and when started: the time, the position, the time zone */
         ic_clock(&ck);
-        if (ck.min != last_min) {
+        if (ck.min != last_min || place_ask) {
+            place_ask = 0;
             last_min = ck.min;
             now = now_utc();
             if (meteor_status == UI_OK && (now < ev_from + 30 * DAY_MIN || now > ev_to - 30 * DAY_MIN)) {
@@ -930,6 +879,12 @@ static void worker(void *arg)
 }
 
 /* ---- hooks ---- */
+/* the band is hidden: the radio draws there, or shows its two bands (IC-9700: dualwatch; the owner, 2026-12-25) */
+static uint32_t covered(void)
+{
+    return meteor_hidden || ic_ui_two_bands();
+}
+
 void on_tick(void)
 {
     if (!started_thread) {
@@ -941,7 +896,7 @@ void on_tick(void)
         return;
     if (meteor_page && !ic_input_grabbed())  /* released by EXIT twice (the harness) */
         meteor_page = 0;
-    ui_draw(&views[shown_view], &echo_ui, (int)meteor_on, meteor_page, meteor_hidden);
+    ui_draw(&views[shown_view], &echo_ui, (int)meteor_on, meteor_page, covered());
 }
 
 static void page_close(void)
@@ -973,7 +928,7 @@ void on_touch(void)
             echo_ui.gen++;
         } else if (r >= 0 && echo_ui.list_top + (uint32_t)r < n_freqs) {
             /* tune the radio: frequency (and band), then the mode; the radio's own checks apply */
-            const struct freq_entry *f = &freqs[echo_ui.list_top + (uint32_t)r];
+            const struct meteor_freq *f = &freqs[echo_ui.list_top + (uint32_t)r];
             int t = ic_radio_tune(f->dial_hz);
             if (t == 0)
                 ic_radio_mode(f->mode, 0);
@@ -995,7 +950,7 @@ void on_touch(void)
             step++;
         return;
     }
-    if (meteor_hidden || ic_ui_mode_list_open())
+    if (covered() || ic_ui_mode_list_open())
         return;
     switch (ui_hit(x, y, &r, meteor_sky_now == 2u)) {
     case UI_HIT_ECHO_NAME:                  /* the echo counter's name: the frequency list */
@@ -1049,7 +1004,7 @@ void on_flip(const uint32_t *next)
     const uint16_t *fb = (const uint16_t *)*next;
     const uint16_t bg = ic_screen_background(fb);   /* black, or the IC-7300's blue (display type B) */
     uint32_t busy = 0;
-    for (uint32_t y = UI_TOP + 4u; y < 272u && !busy; y += 24u)
+    for (uint32_t y = UI_TOP + 4u; y < IC_SCREEN_H && !busy; y += 24u)
         busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
     meteor_hidden = busy;
 }
@@ -1064,8 +1019,10 @@ void on_launch(void)
         ic_log("meteor.off");
     } else {
         cursor_set = 1;
+        place_ask = 1;
         meteor_on = 1;
         ic_log("meteor.on");
+        ic_ui_band_notice("METEOR");
     }
 }
 

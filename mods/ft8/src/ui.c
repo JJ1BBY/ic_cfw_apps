@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_ui.h"
 #include "ft8_shared.h"
 
@@ -46,28 +47,13 @@ static uint32_t colour;                          /* the colour layer */
 static uint32_t list_shown;                     /* the mode list was open at the last draw */
 static volatile uint32_t panel_first;           /* the panel's list: the first decode shown (MULTI dial) */
 
-/* the empty place at the right of the mode list's first row (480 x 272): the IC-705's; the IC-7300's
- * list (3 columns, its return button at x 390-466, y 220-262) has it above
- * the return button. The IC-7300 is told by having no DV (the SDK names no model). */
-#define SLOT_X0 392u
-#define SLOT_X1 470u
-#define SLOT_Y0 166u
-#define SLOT_Y1 208u
-#define R73_X 390u                   /* the IC-7300: the return button, and the place above it */
-#define R73_W 77u
-#define R73_RET_Y 220u
-#define R73_Y 171u
-#define R73_H 43u
-#define R73_FACE 400u                /* a face column of the return button without the arrow */
-static int r7300(void) { return !ic_has("dv.read"); }
-
 int ft8_ui_launched(void) { return (int)launched; }
 static uint32_t touching, press_at, press_in_band, long_done;
 #define LONG_PRESS 6400u                 /* 0.8 s of 8 kHz receive samples */
 
 int ft8_ui_open(void)
 {
-    ok = (uint32_t)ic_overlay_open(0, 272);
+    ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
     if (ok) {
         ic_overlay_color(GREEN);
         ic_overlay_window(BAND_TOP, BAND_H);
@@ -222,7 +208,7 @@ static void draw_band_plain(void)
     char line[48];
     const struct ft8_slot *s = ft8_last_slot();
     ic_overlay_background(0x00000000u);          /* transparent */
-    ic_overlay_paint(0, BAND_TOP, 480, BAND_H, 0);
+    ic_overlay_paint(0, BAND_TOP, IC_SCREEN_W, BAND_H, 0);
     header(line, s);
     ic_overlay_print(4, BAND_TOP, line, 2, 1);
     if (freq_label(line))
@@ -247,7 +233,7 @@ static void draw_panel_plain(void)
     const struct ft8_slot *s = ft8_last_slot();
     ic_overlay_background(0xFF000000u);          /* opaque black: hides the radio's screen */
     ic_overlay_clear();
-    ic_overlay_paint(0, 0, 480, 16, 1);           /* header bar */
+    ic_overlay_paint(0, 0, IC_SCREEN_W, 16, 1);           /* header bar */
     header(line, s);
     ic_overlay_print(4, 0, line, 2, 0);
     if (freq_label(line))
@@ -256,7 +242,7 @@ static void draw_panel_plain(void)
         uint32_t y = LIST_Y + (i - panel_first) * 16u;
         line_text(line, &s->d[i]);
         if (i == selected) {
-            ic_overlay_paint(0, y, 480, 16, 1);
+            ic_overlay_paint(0, y, IC_SCREEN_W, 16, 1);
             ic_overlay_print(4, y, line, 2, 0);
         } else {
             ic_overlay_print(4, y, line, 2, 1);
@@ -269,12 +255,14 @@ static void draw_panel_plain(void)
     p += strlen(p);
     if (!ft8_tx_enabled()) {
         stpcpy(p, "  (TX OFF)");
-    } else if (*ft8_tx_text()) {
+    } else if (*ft8_tx_text() && !ft8_tx_inhibited()) {
         p = stpcpy(p, ft8_tx_active() ? "  SENDING: " : "  NEXT: ");
         const char *t = ft8_tx_text();
         for (int i = 0; i < 39 && t[i]; i++)     /* bounded copy; strncpy would pad to the end */
             *p++ = t[i];
         *p = 0;
+    } else if (*ft8_tx_why()) {
+        stpcpy(stpcpy(p, "  "), ft8_tx_why());
     }
     ic_overlay_print(4, LIST_Y + LIST_N * 16u + 4u, status, 1, 1);
     button(4, 84, "CLOSE");
@@ -284,7 +272,7 @@ static void draw_panel_plain(void)
         button(276, 104, "STOP TX");
     }
     button(384, 92, "SET");
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 /* ---- the settings page and its keyboard ---- */
@@ -313,7 +301,7 @@ static void draw_settings_plain(void)
     char v[16];
     ic_overlay_background(0xFF000000u);
     ic_overlay_clear();
-    ic_overlay_paint(0, 0, 480, 16, 1);
+    ic_overlay_paint(0, 0, IC_SCREEN_W, 16, 1);
     ic_overlay_print(4, 0, ft8_cfg_busy() ? "FT8 SETTINGS  SAVING..." : "FT8 SETTINGS", 2, 0);
     for (int i = 0; i < FT8_CFG_ITEMS; i++) {
         uint32_t y = SET_Y + (uint32_t)i * SET_ROW;
@@ -331,7 +319,7 @@ static void draw_settings_plain(void)
     button(4, 144, "BACK");
     button(168, 144, "SAVE");
     button(332, 144, "DEFAULT");
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 static void draw_keyboard_plain(void)
@@ -339,7 +327,7 @@ static void draw_keyboard_plain(void)
     char t[2] = { 0, 0 };
     ic_overlay_background(0xFF000000u);
     ic_overlay_clear();
-    ic_overlay_paint(0, 0, 480, 16, 1);
+    ic_overlay_paint(0, 0, IC_SCREEN_W, 16, 1);
     ic_overlay_print(4, 0, ft8_cfg_label((int)kb_item), 2, 0);
     ic_overlay_print(8, 28, kb_text, 2, 1);
     ic_overlay_paint(8 + 12u * (uint32_t)strlen(kb_text), 44, 10, 2, 1);   /* the cursor */
@@ -351,7 +339,7 @@ static void draw_keyboard_plain(void)
     small_button(4 + 7u * (KB_KEY + 2u), KB_Y + 3u * (KB_H + 4u), 3u * KB_KEY + 4u, KB_H, "DEL");
     button(4, 144, "CANCEL");
     button(332, 144, "OK");
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 /* ---- the colour layer: the radio's parts and its own font. The radio's font is queued and drawn at the
@@ -447,11 +435,11 @@ static void draw_band_colour(void)
     char line[48];
     const struct ft8_slot *s = ft8_last_slot();
     if (shapes() && head_only) {                 /* the dial turned: the rows and the header's text stay as they are */
-        ic_gfx_fill(HEAD_FREQ_X, BAND_TOP + 1u, 480u - HEAD_FREQ_X, 15, IC_COL_TITLE_BG);
+        ic_gfx_fill(HEAD_FREQ_X, BAND_TOP + 1u, IC_SCREEN_W - HEAD_FREQ_X, 15, IC_COL_TITLE_BG);
     } else if (shapes()) {                       /* opaque, as the radio's scope (ui-style 6.7) */
-        ic_gfx_fill(0, BAND_TOP, 480, BAND_H, IC_COL_BG);
-        ic_gfx_fill(0, BAND_TOP, 480, 1, IC_COL_FRAME);
-        ic_gfx_fill(0, BAND_TOP + 1u, 480, 15, IC_COL_TITLE_BG);
+        ic_gfx_fill(0, BAND_TOP, IC_SCREEN_W, BAND_H, IC_COL_BG);
+        ic_gfx_fill(0, BAND_TOP, IC_SCREEN_W, 1, IC_COL_FRAME);
+        ic_gfx_fill(0, BAND_TOP + 1u, IC_SCREEN_W, 15, IC_COL_TITLE_BG);
     }
     if (!head_only) {
         header(line, s);
@@ -490,11 +478,11 @@ static void draw_panel_colour(void)
     for (uint32_t i = panel_first; i < s->n && i < panel_first + LIST_N; i++) {
         uint32_t y = LIST_Y + (i - panel_first) * 16u;
         if (shapes() && i == selected)
-            ic_gfx_fill(0, y, 480, 16, IC_COL_SELECT);
+            ic_gfx_fill(0, y, IC_SCREEN_W, 16, IC_COL_SELECT);
         decode_row(y, &s->d[i], i == selected, 468);
     }
     if (shapes()) {
-        ic_gfx_fill(0, LIST_Y + LIST_N * 16u + 1u, 480, 1, IC_COL_FRAME);
+        ic_gfx_fill(0, LIST_Y + LIST_N * 16u + 1u, IC_SCREEN_W, 1, IC_COL_FRAME);
         if (s->n > LIST_N) {                      /* more than fit: the radio's scroll bar, MULTI turns */
             uint32_t h = LIST_N * 16u, len = h * LIST_N / s->n, at = h * panel_first / s->n;
             ic_gfx_fill(473, LIST_Y, 1, h, IC_COL_FRAME);
@@ -507,16 +495,22 @@ static void draw_panel_colour(void)
     *p = 0;
     if (!ft8_tx_enabled()) {
         stpcpy(p, "TX OFF");
-    } else if (*ft8_tx_text()) {
-        p = stpcpy(p, ft8_tx_active() ? "SENDING: " : "NEXT: ");
+    } else if (*ft8_tx_text() && !ft8_tx_inhibited()) {
+        p = stpcpy(p, ft8_tx_active() ? "TX: " : "NEXT: ");
         const char *t = ft8_tx_text();
         for (int i = 0; i < 37 && t[i]; i++)
             *p++ = t[i];
         *p = 0;
+    } else {
+        stpcpy(p, ft8_tx_why());
     }
     int y = (int)(LIST_Y + LIST_N * 16u) + 4;
     txt(6, y, line, 14, IC_COL_TEXT_SUB, IC_TEXT_LEFT);
-    txt(474, y, tx, 14, ft8_tx_active() ? IC_COL_ORANGE : IC_COL_TEXT_SUB, IC_TEXT_RIGHT);
+    /* ic_text draws at most 240 dots of a text: what is being sent is shown whole, a long one in smaller letters on
+     * the same base line (the owner, 2026-12-25) */
+    const uint32_t tl = ft8_tx_active() ? (uint32_t)strlen(tx) : 0u;
+    const int size = tl <= 22u ? 14 : tl <= 26u ? 12 : tl <= 30u ? 11 : 10;
+    txt(474, y + (14 - size), tx, size, ft8_tx_active() ? IC_COL_ORANGE : IC_COL_TEXT_SUB, IC_TEXT_RIGHT);
     /* the buttons in the plain form's touch places (on_touch) */
     cbutton(4, BTN_Y, 84, 43, IC_BTN_DARK, IC_STATE_NORMAL, "CLOSE", 0);
     cbutton(92, BTN_Y, 84, 43, IC_BTN_DARK, IC_STATE_NORMAL, ft8_mode_ft4() ? "FT4" : "FT8", 0);
@@ -526,7 +520,7 @@ static void draw_panel_colour(void)
     cbutton(276, BTN_Y, 104, 43, IC_BTN_DARK,
             ft8_tx_active() ? IC_STATE_ON_ORANGE : *ft8_tx_text() ? IC_STATE_NORMAL : IC_STATE_OFF, "STOP TX", 0);
     cbutton(384, BTN_Y, 92, 43, IC_BTN_DARK, IC_STATE_NORMAL, "SET", 0);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 static void draw_settings_colour(void)
@@ -561,7 +555,7 @@ static void draw_settings_colour(void)
     cbutton(4, BTN_Y, 144, 43, IC_BTN_DARK, IC_STATE_NORMAL, "BACK", 0);
     cbutton(168, BTN_Y, 144, 43, IC_BTN_DARK, IC_STATE_NORMAL, "SAVE", 0);
     cbutton(332, BTN_Y, 144, 43, IC_BTN_DARK, IC_STATE_NORMAL, "DEFAULT", 0);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 static void draw_keyboard_colour(void)
@@ -584,7 +578,7 @@ static void draw_keyboard_colour(void)
     cbutton(4 + 7u * (KB_KEY + 2u), KB_Y + 3u * (KB_H + 4u), 3u * KB_KEY + 4u, KB_H, IC_BTN_DARK, IC_STATE_NORMAL, "DEL", 0);
     cbutton(4, BTN_Y, 144, 43, IC_BTN_DARK, IC_STATE_NORMAL, "CANCEL", 0);
     cbutton(332, BTN_Y, 144, 43, IC_BTN_DARK, IC_STATE_NORMAL, "OK", 0);
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 /* a tap on the settings page */
@@ -649,21 +643,8 @@ static void keyboard_touch(uint32_t x, uint32_t y)
     }
 }
 
-/* The [FT8] button, drawn on the radio's own screen layer so that it looks
- * like the others (on the radio: a light blue rounded button, white label):
- * the whole AM button is copied 100 pixels to the right, its label covered by
- * repeating the face column just inside its left end (so the face colour and
- * shading carry on without the text), and "FT8" written in white (light
- * green while FT8 runs). The radio redraws its list now and then, so this is
- * repeated while the list is open. */
-#define AM_X 290u                    /* the AM button (480 x 272) */
-#define AM_W 87u
-#define BTN_TOP 164u
-#define BTN_H 49u
-#define FACE_COL 305u                /* a face column of AM without text */
-#define LABEL_X0 306u                /* AM's label area (copied to +100) */
-#define LABEL_W 58u
-
+/* The [FT8] button in the radio's mode list (its place and look: ic705_radio.h, from the radio's profile).
+ * The radio redraws its list now and then, so it is drawn again while the list is open. */
 /* the [FT8] button in the radio's mode list: where the radio has presets (both radios since
  * 2026-12-20: the IC-7300's are a firmware update's) */
 static int slot_ok(void)
@@ -671,21 +652,15 @@ static int slot_ok(void)
     return ic_has("radio.preset");
 }
 
-static void draw_slot_button(void)
+static void draw_slot_button(uint32_t buffer)
 {
-    if (r7300()) {                                 /* the return button copied up, its arrow covered */
-        ic_screen_copy(R73_X, R73_RET_Y, R73_W, R73_H, R73_X, R73_Y);
-        for (uint32_t x = R73_FACE + 2u; x < R73_X + R73_W - 4u; x++)
-            ic_screen_copy(R73_FACE, R73_Y, 1, R73_H, x, R73_Y);
-        ic_screen_print(R73_X + (R73_W - 34u) / 2u, R73_Y + (R73_H - 14u) / 2u, "FT8", 2,
-                        launched ? 0x87F0u : 0xFFFFu);
-        return;
-    }
-    ic_screen_copy(AM_X, BTN_TOP, AM_W, BTN_H, AM_X + 100u, BTN_TOP);
-    for (uint32_t x = 0; x < LABEL_W; x++)
-        ic_screen_copy(FACE_COL, BTN_TOP, 1, BTN_H, LABEL_X0 + 100u + x, BTN_TOP);
-    uint32_t w = 3u * 6u * 2u - 2u;                /* "FT8" at scale 2 */
-    ic_screen_print(LABEL_X0 + 100u + (LABEL_W - w) / 2u, 183u, "FT8", 2, launched ? 0x87F0u : 0xFFFFu);
+    ic_mode_button_draw(buffer, "FT8", (int)launched);
+}
+
+/* the band is hidden: the radio draws there, or shows its two bands (IC-9700: dualwatch; the owner, 2026-12-25) */
+static int covered(void)
+{
+    return radio_busy || ic_ui_two_bands();
 }
 
 /* worker: nothing is waiting to be drawn or queued */
@@ -703,6 +678,17 @@ void ft8_ui_draw(void)
     if (ic_launcher_epoch() != epoch_seen) {      /* the list was shown over us: draw again */
         epoch_seen = ic_launcher_epoch();
         dirty = 1;
+    }
+    static int two_seen;
+    if (ic_ui_two_bands() != two_seen) {          /* the radio's second band came or went */
+        two_seen = !two_seen;
+        dirty = 1;
+    }
+    /* the radio shows its two bands and the panel is closed: no STOP TX can be reached, so nothing is left
+     * sending or waiting to be sent */
+    if (TX_BUILD && two_seen && !panel && (ft8_qso_running() || ft8_tx_active() || *ft8_tx_text())) {
+        ic_log("ft8.tx_band_hidden");
+        ft8_tx_cancel();
     }
     uint32_t list = (uint32_t)ic_ui_mode_list_open();
     if (list != list_shown) {
@@ -742,7 +728,7 @@ void ft8_ui_draw(void)
         freq_e = 0;
     }
     uint32_t was_dirty = dirty;
-    if (BAND_ROWS > 6u && colour && !panel && !list && launched && !radio_busy && !more && !ic_text_pending()
+    if (BAND_ROWS > 6u && colour && !panel && !list && launched && !covered() && !more && !ic_text_pending()
         && ic_frequency_hz() / 10u != band_freq)
         dirty = 1;                                /* the frequency in the band's header follows the dial */
     if (dirty)
@@ -763,7 +749,7 @@ void ft8_ui_draw(void)
             return;
         country_req = 0;
         /* only the band and the panel's list show countries; elsewhere the next whole draw has them */
-        if ((panel && page) || (!panel && (list || !launched || radio_busy)))
+        if ((panel && page) || (!panel && (list || !launched || covered())))
             return;
         country_only = 1;
         dirty = 1;                                /* (taken as pass 0 below; nothing is painted) */
@@ -789,10 +775,10 @@ void ft8_ui_draw(void)
             more = 1;                             /* the rest of the text in the next pass */
     } else if (list) {
         if (slot_ok())
-            draw_slot_button();
+            draw_slot_button(0);
         ic_overlay_show(0);                       /* the band would cover the list */
         return;
-    } else if (launched && !radio_busy) {
+    } else if (launched && !covered()) {
         colour ? draw_band_colour() : draw_band_plain();
         if (nt > (pass + 1u) * TQ)
             more = 1;                             /* a tall band with countries: more strings than one pass */
@@ -827,8 +813,7 @@ void on_flip(const uint32_t *next)
     }
     if (!ic_ui_mode_list_open() || !slot_ok())
         return;
-    ic_screen_use(*next);
-    draw_slot_button();
+    draw_slot_button(*next);
     ic_screen_use(0);
 }
 
@@ -924,8 +909,8 @@ void toggle_launch(void)
         }
         launched = 1;
         ic_log("ft8.started");
-        if (ic_ui_mode_list_open())
-            ic_touch_inject(430, 237, 3);         /* the list's return button: close the list */
+        ic_ui_band_notice("FT8");
+        ic_mode_list_close();
     } else {
         launched = 0;
         if (preset_ours) {
@@ -940,8 +925,7 @@ void toggle_launch(void)
         ft8_qso_stop();
         ft8_tx_unqueue();
         ic_log("ft8.stopped");
-        if (ic_ui_mode_list_open())
-            ic_touch_inject(430, 237, 3);
+        ic_mode_list_close();
     }
     dirty = 1;
 }
@@ -996,8 +980,7 @@ void on_touch(void)
     if (!ok)
         return;
     if (!panel && ic_ui_mode_list_open()) {
-        if (press && slot_ok() && (r7300() ? x >= R73_X && x < R73_X + R73_W && y >= R73_Y && y < R73_Y + R73_H
-                                           : x >= SLOT_X0 && x < SLOT_X1 && y >= SLOT_Y0 && y < SLOT_Y1))
+        if (press && slot_ok() && ic_mode_button_hit(x, y))
             toggle_launch();
         press_in_band = 0;
         return;
@@ -1007,7 +990,7 @@ void on_touch(void)
     if (!panel) {
         /* a long press inside the band opens the panel; a short tap is left to
          * the radio (its menus can lie under the band) */
-        int in_band = t && !radio_busy && y >= BAND_TOP && y < BAND_TOP + BAND_H;
+        int in_band = t && !covered() && y >= BAND_TOP && y < BAND_TOP + BAND_H;
         if (press) {
             press_at = ft8_rx_samples();
             press_in_band = (uint32_t)in_band;
@@ -1159,7 +1142,7 @@ uint32_t on_key(uint32_t k)
             dirty = 1;
         } else if (page) {
             /* other keys do nothing on the settings pages */
-        } else if (k == IC_KEY_AF && n) {           /* AF knob pressed: next line */
+        } else if ((k == IC_KEY_AF || k == IC_KEY_PBT) && n) {   /* next line: PBT pressed (every radio), AF too (the IC-705) */
             selected = (selected == 0xFFu || selected + 1u >= n) ? 0u : selected + 1u;
             dirty = 1;
         } else if (k == IC_KEY_MULTI) {             /* MULTI pressed: work the selected station */

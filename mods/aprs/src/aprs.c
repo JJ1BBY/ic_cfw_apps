@@ -198,7 +198,8 @@ static void frame_in(const uint8_t *fb, uint32_t flen)
     ic_log_u32("aprs.rx", aprs_frames);
 }
 
-/* "144.660 431.040": MHz with up to 6 decimals, apart by spaces or commas */
+/* "144.660 431.040": MHz (up to 4294, what 32 bits of Hz hold) with up to 6 decimals, apart by
+ * spaces or commas */
 static void tune_parse(const char *s)
 {
     tune_n = 0;
@@ -207,7 +208,9 @@ static void tune_parse(const char *s)
         while (*s == ' ' || *s == ',')
             s++;
         while (*s >= '0' && *s <= '9') {
-            mhz = mhz * 10u + (uint32_t)(*s++ - '0');
+            if (mhz < 10000u)
+                mhz = mhz * 10u + (uint32_t)(*s - '0');
+            s++;
             any = 1;
         }
         if (*s == '.')
@@ -220,7 +223,7 @@ static void tune_parse(const char *s)
             frac *= 10u;
             digits++;
         }
-        if (any && mhz > 0u && mhz < 1000u)
+        if (any && mhz > 0u && mhz < 4294u)
             tune_list[tune_n++] = mhz * 1000000u + frac;
         while (*s && *s != ' ' && *s != ',')
             s++;
@@ -273,10 +276,16 @@ static void stations(const struct map_view *v, const struct map_head *h)
 {
     int32_t x, y;
     aprs_nmarks = 0;
-    aprs_map_nogps = !aprs_gps_fix;
-    if (!aprs_gps_fix) {
-        /* no GPS fix: said at the top left, on a dark backing, kept free of names */
-        static const char text[] = "NO GPS DATA";
+    int32_t la, lo;
+    /* a receiver is all this radio itself has for its place: its fix is what counts, and NO GPS DATA tells of
+     * it. Where the receiver is the user's to add (the radio has a menu to type the place into), or there is
+     * none, only "no place at all" is told */
+    const int gps = ic_has("gps.read") && ic_my_position(&la, &lo) < 0;
+    aprs_map_nogps = gps ? !aprs_gps_fix : !aprs_own_ok;
+    if (aprs_map_nogps) {
+        /* no GPS fix (NO POSITION: none from a receiver, the settings or the radio's menu):
+         * said at the top left, on a dark backing, kept free of names */
+        const char *text = gps ? "NO GPS DATA" : "NO POSITION";
         const int w = (int)ic_gfx_text_width(text, 2) - 2;
         ic_gfx_fill(2, 2, (uint32_t)w + 8u, 20, 0xE0000000u);
         ic_gfx_text(6, 5, text, 2, IC_COL_WARN);
@@ -306,7 +315,7 @@ static void stations(const struct map_view *v, const struct map_head *h)
             int32_t a = px, b = py, c = qx, d = qy;
             if ((a != c || b != d) && map_clip(v, &a, &b, &c, &d))
                 ic_gfx_line(a, b, c, d, ink);
-            if (px >= 1 && py >= 1 && px < MAP_W - 1 && py < 271)
+            if (px >= 1 && py >= 1 && px < MAP_W - 1 && py < (int)IC_SCREEN_H - 1)
                 ic_gfx_fill((uint32_t)(px - 1), (uint32_t)(py - 1), 3, 3, ink);
             px = qx;
             py = qy;
@@ -386,14 +395,14 @@ static void map_draw_now(void)
         v.x0 = 0;
         v.y0 = 0;
         v.w = MAP_W;
-        v.h = 272;
+        v.h = IC_SCREEN_H;
         r = mapv_draw(&v, (int)map_kanji, stations);
     }
     aprs_map_err = r;
     if (r != MAPV_OK) {
-        ic_overlay_window(0, 272);
+        ic_overlay_window(0, IC_SCREEN_H);
         ui_rec_reset();
-        ic_gfx_fill(0, 0, 480, 272, IC_COL_BG);
+        ic_gfx_fill(0, 0, IC_SCREEN_W, IC_SCREEN_H, IC_COL_BG);
         ic_gfx_text(24, 120, r == MAPV_NO_FILE ? "NO MAP (APRS\\MAP.BIN)" : r == MAPV_NO_MEMORY ? "NO MEMORY FOR MAP"
                     : "MAP.BIN NOT READABLE", 2, IC_COL_WARN);
         ic_overlay_show(1);
@@ -661,22 +670,25 @@ void on_tick(void)
         struct ic_gps_fix g;
         int32_t la = cfg_own[0], lo = cfg_own[1];
         uint32_t ok = cfg_own_ok;
-        const uint32_t fix = ic_gps_fix(&g) ? 1u : 0u;
+        const uint32_t fix = ic_gps_fix(&g) == 1 ? 1u : 0u;   /* -1: a radio with no GPS, g not filled */
         if (fix) {
             la = g.lat_e7 / 100;
             lo = g.lon_e7 / 100;
             ok = 1;
+        } else if (!ok && ic_my_position(&g.lat_e7, &g.lon_e7) == 1) {   /* typed into the radio's own menu (IC-9700) */
+            la = g.lat_e7 / 100;
+            lo = g.lon_e7 / 100;
+            ok = 1;
         }
-        if (fix != aprs_gps_fix) {
-            aprs_gps_fix = fix;
-            if (aprs_page == 3u)
-                map_dirty = 1;              /* the map shows or drops NO GPS DATA */
-        }
+        const int told = fix != aprs_gps_fix || ok != aprs_own_ok;
+        aprs_gps_fix = fix;
         if (ok != aprs_own_ok || la - own[0] >= 100 || own[0] - la >= 100 || lo - own[1] >= 100 || own[1] - lo >= 100) {
             own[0] = la;
             own[1] = lo;
             aprs_own_ok = ok;
         }
+        if (told && aprs_page == 3u)
+            map_dirty = 1;                  /* the map shows or drops NO GPS DATA / NO POSITION */
     }
     const struct tab *t = aprs_mem_ok ? tab : 0;
     const uint32_t n = t ? t->n : 0u;
@@ -718,6 +730,7 @@ void on_tick(void)
     st.tx_sent = aprs_tx_sent;
     st.tx_locked = aprs_tx_locked;
     st.tx_hz = tune_n ? tune_list[0] : 0u;
+    st.txf_hz = st.tx_hz && st.freq_hz == st.tx_hz ? ic_tx_frequency_hz() : 0u;
 #ifdef IC_CFG_MSG
     {
         struct ic_clock c;
@@ -762,7 +775,7 @@ void on_tick(void)
     if (aprs_on) {
         struct send_in in;
         in.now = wr;
-        in.freq_ok = tune_n && ic_frequency_hz() == tune_list[0];
+        in.freq_ok = send_freq_ok(st.tx_hz, st.freq_hz, st.txf_hz);
         in.busy = (uint32_t)ic_afsk_busy();
         in.own_ok = aprs_own_ok;
         in.lat = own[0] * 100;
@@ -783,7 +796,7 @@ void on_tick(void)
             }
         }
 #endif
-        if (aprs_tx_step == STEP_MODE && ic_gps_fix(&g)) {   /* the beacon is made now: the GPS as it is */
+        if (aprs_tx_step == STEP_MODE && ic_gps_fix(&g) == 1) {   /* the beacon is made now: the GPS as it is */
             in.own_ok = 1;
             in.lat = g.lat_e7;
             in.lon = g.lon_e7;
@@ -1220,8 +1233,8 @@ void on_flip(const uint32_t *next)
         return;
     const uint16_t *fb = (const uint16_t *)*next;
     const uint16_t bg = ic_screen_background(fb);   /* black, or a blue display type */
-    uint32_t busy = 0;
-    for (uint32_t y = UI_TOP + 4u; y < 272u && !busy; y += 24u)
+    uint32_t busy = (uint32_t)ic_ui_two_bands();    /* IC-9700 with dualwatch on: the SUB band is there */
+    for (uint32_t y = UI_TOP + 4u; y < IC_SCREEN_H && !busy; y += 24u)
         busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
     aprs_hidden = busy;
 }
@@ -1242,6 +1255,7 @@ void on_launch(void)
         aprs_want = 2u;
     } else {
         aprs_want = 1u;
+        ic_ui_band_notice("APRS");             /* two bands shown: 3 s of why the list is not */
     }
 }
 

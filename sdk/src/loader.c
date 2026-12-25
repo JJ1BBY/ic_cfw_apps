@@ -44,7 +44,7 @@ uint32_t ic__mod_base, ic__mod_delta;             /* where the module in RAM was
 #endif
 #define MAX_HOOKS 16u
 #define MAX_MODS 20u                      /* the launcher shows them in pages of 7 */
-#define PERM_TX_RANGE 0x80000000u         /* never loaded (CLAUDE.md) */
+#define PERM_TX_RANGE 0x80000000u         /* never loaded */
 #define PERM_LIB      0x40000000u         /* a library (split.py libraries): read into heap_a */
 #define PERM_PART     0x20000000u         /* a module's part: read while it runs */
 #define LIB_OF(p)     (((p) >> 8) & 0xFFu) /* the library a module needs (1..ic__lib_count) */
@@ -54,6 +54,9 @@ extern const uint32_t ic__lib_count;
 uint32_t ic__heap_lib_base(void);
 uint32_t ic__heap_lib_room(void);
 void ic__heap_lib_set(uint32_t n);
+#ifdef IC_CODE_HEAP
+uint32_t ic__heap_lib_take(void);
+#endif
 static uint32_t lib_loaded, lib_stop;      /* the library in heap_a (its number), its stop function */
 static uint32_t lib_bytes;                 /* what the library takes at heap_a's head */
 /* the module's parts: its room after the library in heap_a, the module's
@@ -279,6 +282,12 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
     uint32_t lib_exp = rd32(head + 0x84), lib_nexp = rd32(head + 0x88);   /* a library's export table */
     /* the module goes to the module area, a library to the head of heap_a, a part to its module's
      * room, wherever it was linked */
+#ifdef IC_CODE_HEAP
+    if (install && lib == 1 && !ic__heap_lib_take()) {     /* no room lent for code (runtime.c) */
+        ic_file_close(f);
+        return fail(-9, "loader.no_code_room");
+    }
+#endif
 #ifdef PARTS_OFF
     base = lib ? ic__heap_lib_base() : IC_LOADER_BASE;
     uint32_t room = lib ? ic__heap_lib_room() : IC_LOADER_END - base;
@@ -521,6 +530,10 @@ static int32_t read_file(const char *name, uint8_t *head, int install, int lib)
     uint32_t room_at = want_room ? (lib_bytes + 63u) & ~63u : lib_bytes;   /* the room 64-byte aligned */
     if (want_room && room_at + want_room > ic__heap_lib_room())
         return fail(-9, "loader.no_part_room");
+#ifdef IC_CODE_HEAP
+    if (want_room && !ic__heap_lib_take())
+        return fail(-9, "loader.no_code_room");
+#endif
     part_base = ic__heap_lib_base() + room_at;
     part_room = want_room;
     ic__heap_lib_set(room_at + want_room);
@@ -861,7 +874,7 @@ static void swap_to(uint32_t i)
             ic__launcher_banner("LOADING", ic__sd_name[was], "PUTTING IT BACK", 0);
             if (!put_in((uint32_t)was)) {
                 ic_log("loader.put_back");
-                now = "OLD ONE IN RAM, NOT STARTED";   /* : say the state */
+                now = "OLD ONE IN RAM, NOT STARTED";   /* say the state */
             }
         }
         failed_with(why, name, now);
@@ -908,8 +921,8 @@ static void load_active(void)
 
 #ifdef IC_RADIO_POWER
 /* The IC-7300's switch-off is a sleep: the program, and the module in RAM, go on at the
- * switch-on where they were (the owner on a radio, 2026-12-21: "アプリ起動して電源落として、
- * 再度電源入れるとアプリが起動したままだけどなんで?"). The IC-705's switch-off is a real one, and
+ * switch-on where they were (seen on a radio, 2026-12-21: an app that was running was still
+ * running after the switch-on). The IC-705's switch-off is a real one, and
  * its switch-on starts with no module and ACTIVE.TXT's loaded. The same here: at the switch-off
  * the module is stopped and taken out; at the switch-on ACTIVE.TXT's is loaded (not started). */
 static volatile uint32_t power_ask;               /* 1: switched off, take the module out; 2: on again */
@@ -944,7 +957,19 @@ static void loader(void *arg)
                 ic_sleep_ms(50);                           /* asleep: the switch-on wakes this */
             if (ic__sd_loaded < 0 && !area_locked) {
                 ic_log("loader.power_on");
-                load_active();
+                /* the radio finds its card again a while after the switch-on: ACTIVE.TXT asked for at once
+                 * was "not there" (the IC-9700 in the emulator, 2026-12-25). The list was read before, so
+                 * wait for it to open: up to 30 s, or until something else is asked */
+                for (int k = 0; k < 60 && ic__sd_count && power_ask != 1u && chosen < 0; k++) {
+                    int f = ic_file_open(IC_SD_ROOT "MODS\\LIST.TXT", 0);
+                    if (f >= 0) {
+                        ic_file_close(f);
+                        break;
+                    }
+                    ic_sleep_ms(500);
+                }
+                if (power_ask != 1u && chosen < 0)
+                    load_active();
             }
             continue;
         }

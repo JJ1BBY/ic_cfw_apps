@@ -2,11 +2,11 @@
  * C:\IC-705\FT8FREQ.TXT on the card, one frequency a line:
  *     FT8 7041 40m JA
  *     FT4 7047.5 40m
- * mode (FT8 or FT4), the dial frequency in kHz (up to 3 decimals), a name (at most 10 characters,
- * the rest of the line). Lines starting with '#' and blank lines are skipped, as are lines that do
- * not read. With no file on the card the module writes the default list there (DEFAULT, below) so
- * that it can be edited; with no card it uses DEFAULT as it is.
- * The list is only read: the module never changes the radio's frequency (CLAUDE.md). ui.c shows
+ * mode (FT8 or FT4), the dial frequency in kHz (100 to FT8_FREQ_KHZ_MAX, up to 3 decimals), a name
+ * (at most 10 characters, the rest of the line). Lines starting with '#' and blank lines are
+ * skipped, as are lines that do not read. With no file on the card the module writes the default
+ * list there (DEFAULT, below) so that it can be edited; with no card it uses DEFAULT as it is.
+ * The list is only read: the module never changes the radio's frequency. ui.c shows
  * the name of the entry the dial is on and, with the setting auto_mode, switches FT8 / FT4 to the
  * entry's mode when the dial comes to it. Worker thread for ft8_freq_load (file calls); the rest
  * from any task (the table is filled before `count` is set). */
@@ -17,9 +17,10 @@
 
 static const char PATH[] = "C:\\IC-705\\FT8FREQ.TXT";
 
-/* KANHAM2024 (JARL Kansai Ham Symposium) talk "新デジタルモード FT8 の活用術", 2024-07-14, pages 7-8
- * lists the WSJT-X defaults and the frequencies in use for contacts within Japan (JA).
- * The bands of the IC-705 only. Check them before use: they change over time. */
+/* KANHAM2024 (JARL Kansai Ham Symposium) talk "新デジタルモード FT8 の活用術", 2024-07-14, pages 7-8:
+ * the WSJT-X defaults and the frequencies in use for contacts within Japan (JA).
+ * The Japanese band plan and Japanese use: another country has its own. One list for every radio: the
+ * dial never comes to an entry the radio cannot receive. Check them before use: they change over time. */
 static const char DEFAULT[] =
     "# mode, dial kHz, name (10 characters). JARL KANHAM2024 (2024-07-14); JA = within Japan\r\n"
     "FT8 1840 160m\r\n"
@@ -49,7 +50,8 @@ static const char DEFAULT[] =
     "FT8 144174 2m\r\n"
     "FT8 144460 2m JA\r\n"
     "FT4 144170 2m\r\n"
-    "FT8 430510 70cm JA\r\n";
+    "FT8 430510 70cm JA\r\n"
+    "FT8 1296600 23cm JA\r\n";
 
 static struct ft8_freq *table;             /* FT8_FREQ_MAX entries from the heap (the SD builds' module area is full) */
 static volatile uint32_t count;            /* entries in table; set after they are filled */
@@ -74,10 +76,10 @@ static int parse_line(const char *s, uint32_t n, struct ft8_freq *e)
     uint32_t khz = 0, frac = 0, places = 0, digits = 0;
     while (i < n && s[i] >= '0' && s[i] <= '9') {
         khz = khz * 10u + (uint32_t)(s[i++] - '0');
-        if (++digits > 6)                       /* 999999 kHz at most: no overflow */
+        if (++digits > 7)                       /* 9999999 at most: khz itself cannot overflow */
             return 0;
     }
-    if (!digits)
+    if (!digits || khz > FT8_FREQ_KHZ_MAX)
         return 0;
     if (i < n && s[i] == '.') {
         i++;

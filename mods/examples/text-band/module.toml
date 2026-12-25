@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.text-band"
 name = "本体の字の帯（見本、ランチャーなし）"
 short = "TEXTBAND"

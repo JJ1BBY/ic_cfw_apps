@@ -248,10 +248,10 @@ static uint32_t now_ms(void)
     return ms;
 }
 
-/* "JJ1BBY-1>APRS,TCPIP*:!3541.11NI13946.03E&IC-705 RX-only IGate" (symbol: IGate, I over &) */
+/* "JJ1BBY-1>APRS,TCPIP*:!3541.11NI13946.03E&CFW RX-only IGate" (symbol: IGate, I over &) */
 static uint32_t pos_line(char *o, int32_t lat, int32_t lon)
 {
-    static const char mid[] = ">APRS,TCPIP*:!", tail[] = "&IC-705 RX-only IGate";
+    static const char mid[] = ">APRS,TCPIP*:!", tail[] = "&CFW RX-only IGate";
     char la[9], lo[10];
     uint32_t k = 0;
     tab_lat_text(lat, la);

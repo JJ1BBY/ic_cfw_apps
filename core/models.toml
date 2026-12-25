@@ -2,7 +2,24 @@
 # differs by model, not by firmware version (the profiles hold that). Facts
 # from this project's own analysis only; no bytes of Icom's firmware.
 #
+# A radio is one table here: the tools take every difference between radios from its row, never
+# from the radio's name. A row may leave out what is not known yet
+# (the IC-9700 before its analysis): whatever needs that value then stops with an error.
+#
 # profiles:  a profile whose id starts with this is for the model
+# bit:       the model's bit in a module file of format 4 (header word 0x08)
+# icm:       the module file formats a resident part for the model can be built to read
+# dat:       the tool that knows the model's DAT (tools/ic705mod/stock.py DAT_KINDS)
+# rx_ranges: the received frequencies in Hz, [lowest, highest] each (the manual's receiving range);
+#            for ic_rx_covers, never for transmitting
+# net:       "none", "wlan" or "lan" (wired)
+# require:   what the model's profile must also hold, "<section it goes with>": [items]; an item is
+#            "<section>.<key>" that must be true, or "tx_refuse.<name>" (a state in which the SDK does not
+#            transmit)
+# heap_code: false: the SDK's heap_a cannot hold code: libraries and module parts need the profile's
+#            [code_heap] (at most fw_heap_cap, leaving at least fw_heap_reserve)
+# screen:    the screen in pixels [width, height] (sdk/include/ic705.h IC_SCREEN_W / _H): a module
+#            file is for radios with the same screen only
 # fpu:       the floating-point builds allowed for the model, the first the default
 #            ("vfpv3": d0-d31 and [build] neon; "vfpv3-d16": d0-d15, no NEON)
 # missing:   functions the radio does not have: permission -> {reason, hooks}
@@ -13,6 +30,12 @@
 [ic705]
 name = "IC-705"
 profiles = "705-"
+bit = 1
+icm = [4, 3]
+dat = "ic705plain"
+screen = [480, 272]
+rx_ranges = [[30000, 146000000], [430000000, 440000000]]
+net = "wlan"
 fpu = ["vfpv3", "vfpv3-d16"]
 fw_heap_total = 917500          # 0x20750A44-0x20830A40
 fw_heap_cap = 131072
@@ -24,10 +47,16 @@ fw_heap_declare = false
 [ic7300]
 name = "IC-7300"
 profiles = "7300-"
+bit = 2
+icm = [4]
+dat = "ic7300dat"
+screen = [480, 272]
+rx_ranges = [[30000, 74800000]]
+net = "none"
 # the RTOS saves only s0-s31 (d0-d15) at a thread switch (0x20005800 / 0x20005874)
 fpu = ["vfpv3-d16"]
 fw_heap_total = 348156          # 0x20587B64-0x205DCB60
-# measured in the IC-7300 emulator (emu_unicorn/heap7300.py, heap7300_step.py
+# measured in the IC-7300 emulator (emu_unicorn/heapwatch.py
 # 4.1, 4.2): 101,768 free at the main screen, 48,816 at the least (confirming a settings load from the
 # SD card: 52,952 used for a moment); with the whole cap lent the firmware keeps 85,384, 1.6 times that
 fw_heap_cap = 16384
@@ -56,3 +85,39 @@ hooks = ["picture.guard"]
 
 # the IC-7300 has preset memories (MENU page 2 > PRESET), added by a firmware update and not in its
 # instruction manual: joined in the profile (2026-12-20)
+
+# The IC-9700 (2026-12-25). Seen working in the emulator only, not on a radio: it has a clock, presets, D-STAR with the
+# picture function, the position of an outside GPS receiver, and sockets over its wired LAN, so nothing
+# is missing; what is not joined yet is in its profile's [sdk] lacks.
+[ic9700]
+name = "IC-9700"
+profiles = "9700-"
+bit = 4
+icm = [4]
+# its RTOS saves d0-d31 at a thread switch, as the IC-705's (0x200057E8 / 0x20005860; read, not run)
+fpu = ["vfpv3", "vfpv3-d16"]
+dat = "ic9700plain"
+screen = [480, 272]
+missing = {}
+# ic_fw_alloc from the SDK's heap_a (the outside SDRAM, 2.3 MB free): the firmware takes its own heap's
+# lock away at the switch-off, so nothing is borrowed from it
+fw_heap_total = 811000
+fw_heap_from = "heap_a"
+# that SDRAM cannot hold code (the program's MMU table): libraries and module parts go into one block of
+# the firmware's heap (the profile's [code_heap]; the owner, 2026-12-25). Measured in the emulator:
+# 275,144 free at the main screen, 251,352 at the least (confirming a settings load:
+# 23,792 used for a moment); with the block lent the firmware keeps about 225,900
+heap_code = false
+fw_heap_cap = 49216
+fw_heap_reserve = 131072
+rx_ranges = [[144000000, 146000000], [430000000, 440000000], [1260000000, 1300000000]]
+net = "lan"
+
+# The owner's answers of 2026-12-25: the SDK does not transmit in the DD
+# mode, and a module's connection to the radio itself is refused. In the satellite mode the radio
+# transmits on the other band: refused until [radio] tx_freq says where.
+[ic9700.require]
+voice_tx = ["tx_refuse.dd", "tx_refuse.satellite", "tx_refuse.dualwatch", "tx_refuse.sub"]
+cw_keyer = ["tx_refuse.dd", "tx_refuse.satellite", "tx_refuse.dualwatch", "tx_refuse.sub"]
+dv = ["tx_refuse.dd", "tx_refuse.satellite", "tx_refuse.dualwatch", "tx_refuse.sub"]
+net = ["net.refuse_own"]

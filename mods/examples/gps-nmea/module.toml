@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.gps-nmea"
 name = "GPS の文を読む（見本）"
 version = "0.1.0"

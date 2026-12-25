@@ -16,8 +16,7 @@
 #ifndef GEOTAB_H
 #define GEOTAB_H
 
-/* File callbacks, shaped like ic_file_* (design: agents/QUESTIONS.md,
- * answer to D-0). Paths are relative to the tables directory and opened
+/* File callbacks, shaped like ic_file_*. Paths are relative to the tables directory and opened
  * read-only. Return 0 on success, a negative error code on failure. */
 struct geotab_file {
     int  (*open)(const char *path, void *ctx);   /* handle >= 0, < 0 error */

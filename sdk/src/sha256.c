@@ -1,6 +1,6 @@
 /* SDK: SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104), MIT.
- * Used by the resident part's loader to check a module file's signature
- *. Small rather than fast: a module of 60 KB takes
+ * Used by the resident part's loader to check a module file's signature.
+ * Small rather than fast: a module of 60 KB takes
  * well under a second. Written from the published algorithm descriptions. */
 #include <stdint.h>
 #include "ic_sha256.h"

@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.gps-reader"
 name = "GPS の位置を読む（見本）"
 version = "0.1.0"

@@ -1,5 +1,5 @@
 [module]
-models = ["ic705", "ic7300"]   # one file for both
+models = ["ic705", "ic7300", "ic9700"]   # one file for both
 id = "org.ic705cleanroom.msk144"
 name = "MSK144 RX（強い信号だけ）"
 short = "MSK144"                  # the settings file C:\IC-705\MSK144.SET
@@ -7,7 +7,7 @@ version = "0.0.1"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
 description = "受信の音（USB）から流星散乱の MSK144 を解読し、画面の下の 120 px に一覧を出す。決まりは受けた信号から割り出したもの（WSJT-X のコードは使っていない）。誤り訂正のパリティはまだ分からないので、CRC が合う強いピングだけを解く。文は ft8_lib（MIT）で読む。SD カードの IC-705\\MSK144\\ALL.TXT に解けた文、CW.CSV に符号語（パリティを割り出す材料）を書く。受信だけ：送信しない、周波数も変えない（50.260 や 28.145 MHz の USB には持ち主が合わせる）。"
-sdk = ">=0.2, <0.3"
+sdk = ">=0.2.2, <0.3"
 
 [firmware]
 supports = ["705-1.40-J"]

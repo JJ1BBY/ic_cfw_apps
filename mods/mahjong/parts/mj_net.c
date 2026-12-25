@@ -7,9 +7,12 @@
  *   hand start (dealer), then turn actions; after a discard (riichi, added kan) an answer from
  *   each other seat (right, across, left); at the end the final scores from each seat.
  * A seat the CPU plays (the station fell silent) sends nothing: every station computes its moves.
- * Lines: "MJ" ver table(2) who seq(3) type body chain(4) crc(4), characters 0-9 A-Z only. */
+ * Lines: "MJ" ver table(2) who seq(3) type body chain(4) crc(4), characters 0-9 A-Z only.
+ * Version 2: a call sign on the air is followed by its station's tag (3 characters, 15 bits), and a
+ * station is known by both, so two stations with the same call sign can sit at one table. */
 #include <string.h>   /* memcpy, memset */
 #include "mj_net.h"
+#include "mj_chat.h"
 
 /* the module has memcpy and memset only (like the engine): the rest here */
 static int slen(const char *s) { int n = 0; while (s[n]) n++; return n; }
@@ -183,25 +186,36 @@ static uint32_t rh20(const mjn *n)
     return (uint32_t)n->rules_hash[0] << 12 | (uint32_t)n->rules_hash[1] << 4 | n->rules_hash[2] >> 4;
 }
 
-static int put_call(char *o, const char *c)
+/* a station on the air: length, call sign, tag (3 characters) */
+static int put_call(char *o, const char *c, uint16_t tag)
 {
     int l = (int)slen(c);
     o[0] = B32[l];
     memcpy(o + 1, c, (unsigned)l);
-    return l + 1;
+    put_bits(o + 1 + l, tag & MJN_TAG, 3);
+    return l + 4;
 }
 
-static int get_call(const char *s, int avail, char out[MJN_CALL + 1])
+static int get_call(const char *s, int avail, char out[MJN_CALL + 1], uint16_t *tag)
 {
     int l = b32v(s[0]), i;
-    if (l < 1 || l > MJN_CALL || l + 1 > avail) return -1;
+    uint32_t t;
+    if (l < 1 || l > MJN_CALL || l + 4 > avail) return -1;
     for (i = 0; i < l; i++) {
         char c = s[1 + i];
         if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z'))) return -1;
         out[i] = c;
     }
     out[l] = 0;
-    return l + 1;
+    if (get_bits(s + 1 + l, 3, &t) || !t || t > MJN_TAG) return -1;
+    *tag = (uint16_t)t;
+    return l + 4;
+}
+
+/* the same station: call sign and tag */
+static int same_station(const char *a, uint16_t ta, const char *b, uint16_t tb)
+{
+    return ta == tb && slen(a) == slen(b) && same(a, b, slen(a));
 }
 
 static void put_score(char *o, int32_t s)
@@ -277,13 +291,26 @@ static void send_ctrl(mjn *n, int who, uint16_t seq, char type, const char *body
     n->ctrl_len[i] = (uint8_t)p;
 }
 
+/* one transmission: a line of the table, and after it (CR between) the chat line that waits */
+static int air_send(mjn *n, const char *l, int len)
+{
+    char b[MJN_MAXLINE];
+    int k = n->chat ? mjc_line(n->chat, n, b + len + 1, MJN_MAXLINE - len - 1) : 0;
+    if (!k) return n->link.send(n->link.ctx, l, len, 2);
+    memcpy(b, l, (unsigned)len);
+    b[len] = '\r';
+    if (n->link.send(n->link.ctx, b, len + 1 + k, 2)) return 1;
+    mjc_gone(n->chat);
+    return 0;
+}
+
 static void flush(mjn *n)
 {
     int i;
     if (n->role == MJN_WATCH) return;
     for (i = 0; i < MJN_CTRL; i++)
         if (n->ctrl_len[i]) {
-            if (n->link.send(n->link.ctx, n->ctrl[i], n->ctrl_len[i], 2)) return;
+            if (air_send(n, n->ctrl[i], n->ctrl_len[i])) return;
             n->n_tx++;
             n->ctrl_len[i] = 0;
             return;   /* one transmission per poll */
@@ -291,7 +318,7 @@ static void flush(mjn *n)
     while (n->nout) {
         const uint8_t *e = ring_find(n, n->outq[0]);
         if (e) {
-            if (n->link.send(n->link.ctx, (const char *)e + 4, e[3], 2)) return;
+            if (air_send(n, (const char *)e + 4, e[3])) return;
             n->n_tx++;
         }
         move_down(n->outq, n->outq + 1, (int)((n->nout - 1) * sizeof n->outq[0]));
@@ -658,15 +685,17 @@ static int accept(mjn *n, const line_t *L, int own)
         uint32_t o, rh;
         int k = 5, i;
         char calls[4][MJN_CALL + 1];
+        uint16_t tags[4] = {0, 0, 0, 0};
         if (L->blen < 5 || get_bits(L->body, 1, &o) || get_bits(L->body + 1, 4, &rh)) goto bad;
         memset(calls, 0, sizeof calls);
         for (i = 0; i < 4 && k < L->blen; i++) {   /* 1..4 stations */
-            int c = get_call(L->body + k, L->blen - k, calls[i]);
+            int c = get_call(L->body + k, L->blen - k, calls[i], &tags[i]);
             if (c < 0) goto bad;
             k += c;
         }
         if (k != L->blen || !i || rh != rh20(n)) goto bad;
         memcpy(n->call, calls, sizeof calls);
+        memcpy(n->tag, tags, sizeof tags);
         memset(n->rands, 0, sizeof n->rands);
         n->ncall = (uint8_t)i;
         n->opts = (uint8_t)o;
@@ -986,7 +1015,7 @@ static void my_turn(mjn *n)
         b[0] = B32[n->opts & 31];
         put_bits(b + 1, rh, 4);
         k = 5;
-        for (i = 0; i < n->ncall; i++) k += put_call(b + k, n->call[i]);
+        for (i = 0; i < n->ncall; i++) k += put_call(b + k, n->call[i], n->tag[i]);
         send_log(n, 'C', b, k);
         return;
     }
@@ -1210,11 +1239,15 @@ static void reinit(mjn *n, int role)
     mjn_link lk = n->link;
     mj_rules rules = n->rules;
     int i = role == MJN_HOST || n->state == MJN_S_JOINING || n->state == MJN_S_IDLE ? 0 : n->me, opts = n->opts;
+    uint16_t tag = n->tag[i < 4 ? i : 0];   /* the same station: its tag kept */
     memcpy(call, n->call[i < 4 ? i : 0], sizeof call);
     memcpy(ctrl, n->ctrl, sizeof ctrl);
     memcpy(ctrl_len, n->ctrl_len, sizeof ctrl_len);
+    struct mjc *chat = n->chat;
     mj_sha256(n->rnd, 16, r);
     mjn_init(n, role, &lk, n->g, &rules, call, r, opts, n->event, n->event_ctx);
+    if (chat) mjc_init(chat, n);   /* another table: the old one's chat goes */
+    n->tag[0] = tag;
     memcpy(n->ctrl, ctrl, sizeof ctrl);
     memcpy(n->ctrl_len, ctrl_len, sizeof ctrl_len);
 }
@@ -1229,8 +1262,8 @@ static void on_ctrl(mjn *n, const line_t *L, uint16_t table)
         if (n->role == MJN_GUEST && table != n->table && n->state >= MJN_S_SETUP && n->state != MJN_S_ABORT) {
             /* our host recruits a new table: it closed ours (its closing word may have been lost) */
             char c[MJN_CALL + 1];
-            if (L->blen > 5 && get_call(L->body + 5, L->blen - 5, c) > 0 &&
-                slen(c) == slen(n->call[0]) && same(c, n->call[0], slen(c))) {
+            uint16_t t;
+            if (L->blen > 5 && get_call(L->body + 5, L->blen - 5, c, &t) > 0 && same_station(c, t, n->call[0], n->tag[0])) {
                 restart_as_guest(n);
                 emit(n, MJN_E_ABORT, 'N', 0, 0);
             }
@@ -1251,12 +1284,14 @@ static void on_ctrl(mjn *n, const line_t *L, uint16_t table)
         if (n->role == MJN_HOST && n->state != MJN_S_RECRUIT && n->state != MJN_S_IDLE && table == n->table) {
             /* the game has begun: a station asks to join; it cannot, but the host is told */
             char c[MJN_CALL + 1];
+            uint16_t t;
             int i;
-            if (get_call(L->body, L->blen, c) != L->blen) return;
+            if (get_call(L->body, L->blen, c, &t) != L->blen) return;
             for (i = 0; i < n->ncall; i++)   /* one of the table still asking (it missed the table line) */
-                if (slen(c) == slen(n->call[i]) && same(c, n->call[i], slen(c))) return;
-            if (slen(c) != slen(n->req_call) || !same(c, n->req_call, slen(c)) || n->clk - n->req_at > 60000u) {
+                if (same_station(c, t, n->call[i], n->tag[i])) return;
+            if (!same_station(c, t, n->req_call, n->req_tag) || n->clk - n->req_at > 60000u) {
                 memcpy(n->req_call, c, sizeof c);
+                n->req_tag = t;
                 n->n_req++;
                 emit(n, MJN_E_JOIN_REQ, -1, 0, 0);
             }
@@ -1265,10 +1300,11 @@ static void on_ctrl(mjn *n, const line_t *L, uint16_t table)
         }
         if (n->role == MJN_HOST && n->state == MJN_S_RECRUIT && table == n->table) {
             char c[MJN_CALL + 1];
+            uint16_t t;
             int i;
-            if (get_call(L->body, L->blen, c) != L->blen) return;
-            for (i = 0; i < n->ncall; i++) if (slen(n->call[i]) == slen(c) && same(n->call[i], c, slen(c))) return;
-            if (n->ncall < 4) memcpy(n->call[n->ncall++], c, sizeof c);
+            if (get_call(L->body, L->blen, c, &t) != L->blen) return;
+            for (i = 0; i < n->ncall; i++) if (same_station(c, t, n->call[i], n->tag[i])) return;
+            if (n->ncall < 4) { memcpy(n->call[n->ncall], c, sizeof c); n->tag[n->ncall++] = t; }
             if (n->ncall == 4) { n->state = MJN_S_SETUP; n->me = 0; restart_wait(n); }
         }
         return;
@@ -1368,8 +1404,8 @@ static void on_line(mjn *n, const char *l, int len)
     }
     if (n->role == MJN_GUEST && n->state == MJN_S_IDLE && n->refused && table == n->table &&
         n->clk - n->req_at >= REQ_AGAIN) {   /* still turned away from this table: ask again now and then */
-        char b[MJN_CALL + 1];
-        send_ctrl(n, 0, 0, 'J', b, put_call(b, n->call[0]));
+        char b[MJN_CALL + 4];
+        send_ctrl(n, 0, 0, 'J', b, put_call(b, n->call[0], n->tag[0]));
         n->req_at = n->clk;
     }
     if (n->role == MJN_GUEST && n->state == MJN_S_IDLE && !n->refused && L.seq > 0) {
@@ -1383,16 +1419,17 @@ static void on_line(mjn *n, const char *l, int len)
     if (n->state == MJN_S_JOINING) {
         if (L.type == 'C' && L.seq == 0) {
             char c[4][MJN_CALL + 1];
+            uint16_t t;
             int i, k = 5, me = -1;
             for (i = 0; i < 4 && k < L.blen; i++) {
-                int x = get_call(L.body + k, L.blen - k, c[i]);
+                int x = get_call(L.body + k, L.blen - k, c[i], &t);
                 if (x < 0) return;
                 k += x;
-                if (slen(c[i]) == slen(n->call[0]) && same(c[i], n->call[0], slen(c[i]))) me = i;
+                if (same_station(c[i], t, n->call[0], n->tag[0])) me = i;   /* my call sign and my tag */
             }
             if (me < 0) {   /* not at this table: ask once more, so the host sees it, and stop */
-                char b[MJN_CALL + 1];
-                send_ctrl(n, 0, 0, 'J', b, put_call(b, n->call[0]));
+                char b[MJN_CALL + 4];
+                send_ctrl(n, 0, 0, 'J', b, put_call(b, n->call[0], n->tag[0]));
                 n->req_at = n->clk;
                 n->state = MJN_S_IDLE;
                 n->refused = 1;
@@ -1484,6 +1521,8 @@ void mjn_init(mjn *n, int role, const mjn_link *link, mj_game *g, const mj_rules
     memcpy(n->call[0], call, (unsigned)l);
     n->ncall = 1;
     if (rnd16) memcpy(n->rnd, rnd16, 16);
+    n->tag[0] = (uint16_t)((n->rnd[6] | n->rnd[7] << 8) & MJN_TAG);   /* this station's tag (not 0) */
+    if (!n->tag[0]) n->tag[0] = 1;
     n->rng = (uint32_t)n->rnd[0] | (uint32_t)n->rnd[1] << 8 | (uint32_t)n->rnd[2] << 16 | (uint32_t)n->rnd[3] << 24 | 1u;
     n->seat = 0xFF;
     n->light.kakan_seat = 0xFF;
@@ -1500,23 +1539,31 @@ void mjn_poll(mjn *n)
 {
     char line[MJN_MAXLINE + 1];
     uint32_t now = n->link.now_ms(n->link.ctx);
-    int len, guard = 0;
-    if (!n->link.air_busy(n->link.ctx)) n->clk += now - n->last_now;
+    int len, guard = 0, heard = n->link.air_busy(n->link.ctx) != 0;
+    if (!heard) n->clk += now - n->last_now;
     n->last_now = now;
-    while (guard++ < 16 && (len = n->link.recv(n->link.ctx, line, MJN_MAXLINE)) > 0) on_line(n, line, len);
+    while (guard++ < 16 && (len = n->link.recv(n->link.ctx, line, MJN_MAXLINE)) > 0) {
+        int a, b;
+        heard = 1;
+        for (a = 0; a < len; a = b + 1) {   /* a link may hand over both lines of a transmission at once */
+            for (b = a; b < len && line[b] != '\r'; b++) ;
+            if (line[a] == 'M') on_line(n, line + a, b - a);
+            else if (n->chat) mjc_heard(n->chat, n, line + a, b - a);
+        }
+    }
     if (n->role == MJN_HOST && n->state == MJN_S_RECRUIT && n->clk - n->last_recruit >= RECRUIT_GAP) {
-        char b[16];
+        char b[24];
         uint32_t rh = rh20(n);
         int k;
         b[0] = B32[n->opts & 31];
         put_bits(b + 1, rh, 4);
-        k = 5 + put_call(b + 5, n->call[0]);
+        k = 5 + put_call(b + 5, n->call[0], n->tag[0]);
         send_ctrl(n, 0, 0, 'R', b, k);
         n->last_recruit = n->clk;
     }
     if (n->role == MJN_GUEST && n->state == MJN_S_JOINING && (int32_t)(n->clk - n->next_join) >= 0) {
-        char b[MJN_CALL + 1];
-        int k = put_call(b, n->call[0]);
+        char b[MJN_CALL + 4];
+        int k = put_call(b, n->call[0], n->tag[0]);
         send_ctrl(n, 0, 0, 'J', b, k);
         n->next_join = n->clk + jitter(n, 5000, 10000);
     }
@@ -1537,6 +1584,15 @@ void mjn_poll(mjn *n)
     }
     if (n->role == MJN_WATCH && n->watching == 2) advance(n);
     flush(n);
+    if (n->chat && mjc_poll(n->chat, n, now, heard) && !n->nout) {   /* the chat line on its own */
+        int k = mjc_line(n->chat, n, line, MJN_MAXLINE);
+        if (k && !n->link.send(n->link.ctx, line, k, 2)) {
+            mjc_gone(n->chat);
+            n->chat->next_alone = now + MJC_ALONE_GAP;
+            n->chat->n_alone++;
+            n->n_tx++;
+        }
+    }
 }
 
 int mjn_waiting_for(const mjn *n)

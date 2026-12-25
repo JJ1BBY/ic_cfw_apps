@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Transmitting (permission "tx", SDK 0.2, the owner's common
- * rules for transmitting in CLAUDE.md). One request at a time. The SDK checks before
+ * rules for transmitting). One request at a time. The SDK checks before
  * keying, keys only through the radio's own paths (a voice-TX memory: [voice_tx] send;
  * the radio's CW keyer: its character queue, as the CI-V "send CW text" handler does),
  * and stops: at the end, at ic_tx_end, at max_ms on the radio's millisecond counter,
@@ -52,9 +52,25 @@ __attribute__((noinline)) int ic__tx_on_air(void)
 }
 #define radio_on_air ic__tx_on_air
 
-/* the radio's own "may transmit now" judgement (W1): 1 = it may not */
+/* 1 = the radio is in a state in which the SDK does not transmit */
+static int refused(void)
+{
+#ifdef IC_TX_REFUSE
+    /* states of the radio in which the SDK does not transmit (the profile's [[tx_refuse]]: byte address,
+     * mask, value), whatever the radio itself would allow */
+    static const uint32_t refuse[][3] = { IC_TX_REFUSE };
+    for (uint32_t i = 0; i < sizeof refuse / sizeof refuse[0]; i++)
+        if ((*(const volatile uint8_t *)refuse[i][0] & refuse[i][1]) == refuse[i][2])
+            return 1;
+#endif
+    return 0;
+}
+
+/* that, or the radio's own "may transmit now" judgement (W1): 1 = it may not */
 static int inhibited(void)
 {
+    if (refused())
+        return 1;
 #ifdef IC_TX_CHECK
     return ((uint32_t (*)(void))IC_TX_CHECK)() != 0u;   /* ARM code, read only */
 #else
@@ -255,6 +271,38 @@ int ic__tx_audio_on(void)
 #endif
 }
 
+#ifdef IC_AUDIO_TX_HALF
+/* The radio's transmit samples are 16 kHz, 12 a block: the handlers get 6 at 8 kHz (out: every other one of the
+ * radio's) and what they put there is doubled here. Between two samples comes a half-band filter's value (a
+ * 3 kHz tone's image at 5 kHz: -44 dB, lower tones less), one block late. A block the handlers left as it was is
+ * left as it was: the user's own recording goes out untouched. */
+static int16_t up_old[12];                    /* the two blocks before this one */
+void ic__tx_up2(int16_t *fw, const int16_t *x)
+{
+    static const int32_t h[6] = { 20567, -6044, 2790, -1305, 535, -159 };      /* Q15, sum 0.5 */
+    int16_t v[18];
+    int changed = 0;
+    for (int i = 0; i < 12; i++)
+        v[i] = up_old[i];
+    for (int i = 0; i < 6; i++) {
+        v[12 + i] = x[i];
+        changed |= x[i] != fw[2 * i];
+    }
+    for (int i = 0; i < 12; i++)
+        up_old[i] = v[6 + i];
+    if (!changed)
+        return;
+    for (int i = 0; i < 6; i++) {
+        int32_t s = 1 << 14;
+        for (int k = 0; k < 6; k++)
+            s += h[k] * (v[6 + i - k] + v[7 + i + k]);
+        s >>= 15;
+        fw[2 * i] = v[6 + i];
+        fw[2 * i + 1] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+    }
+}
+#endif
+
 /* ui.tick, ahead of the modules' handlers */
 void ic__tx_tick(void)
 {
@@ -287,6 +335,10 @@ void ic__tx_tick(void)
                 finish(IC_TX_E_EMPTY);
                 break;
             }
+#ifdef IC_AUDIO_TX_HALF
+            for (int i = 0; i < 12; i++)
+                up_old[i] = 0;
+#endif
             ic__vtx_start(tx_rq.channel);
 #ifdef IC_DV_PUT
         } else if (tx_rq.kind == IC_TX_DV) {
@@ -323,6 +375,10 @@ void ic__tx_tick(void)
         }
         if (tx_end_asked) {
             begin_stop(IC_TX_DONE);
+#ifdef IC_TX_REFUSE
+        } else if (refused()) {                           /* the user turned dualwatch on, ...: stop at once */
+            begin_stop(IC_TX_E_INHIBIT);
+#endif
         } else if (now - tx_t_key >= tx_rq.max_ms) {
             ic__tx_timeouts++;
             ic_log_u32("sdk.tx_timeout", tx_rq.max_ms);

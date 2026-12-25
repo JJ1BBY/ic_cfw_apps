@@ -62,10 +62,109 @@ static volatile uint32_t quick_kept;
 static uint32_t quick_kept_at;
 #define QUICK_SEEN_TICKS 160u     /* 0.1 s: the key matrix must show the press by then */
 
+/* ---- "the band is hidden" (ic_ui_band_notice, ic705.h): the IC-9700 with its two bands shown ---- */
+#define NOTICE_Y 152u
+#define NOTICE_H 120u
+#define NOTICE_MS 3000u
+static volatile uint32_t notice;           /* 0 none, 1 asked for, 2 shown, 3 taken off by a finger still down */
+void ic__text_drop(void);
+
+#if defined(IC_UI_TWO_BANDS_AT) && defined(IC_MS_COUNTER)
+static char notice_name[13];
+static uint32_t notice_at;
+
+void ic_ui_band_notice(const char *name)
+{
+    if (!name || notice || !ic_ui_two_bands())
+        return;
+    uint32_t i = 0;
+    for (; i < sizeof notice_name - 1u && name[i]; i++)
+        notice_name[i] = name[i];
+    notice_name[i] = 0;
+    notice = 1;
+}
+
+static void notice_line(uint32_t y, const char *a, const char *b, uint32_t ink)
+{
+    if (COLOUR) {
+        uint32_t x = (480u - ic_gfx_text_width(a, 2) - ic_gfx_text_width(b, 2)) / 2u;
+        ic_gfx_text(ic_gfx_text(x, y, a, 2, ink), y, b, 2, ink);
+    } else {
+        ic_overlay_print(ic_overlay_print(100, y, a, 2, 1), y, b, 2, 1);
+    }
+}
+
+static void notice_hide(void)
+{
+    if (notice != 2u)
+        return;
+    ic__overlay_locked = 0;
+    ic_overlay_show(0);
+}
+
+static void notice_end(void)
+{
+    notice_hide();
+    if (notice)
+        epoch++;                           /* the module draws its own again */
+    notice = 0;
+}
+
+static void notice_tick(void)
+{
+    if (notice == 2u && (!ic_ui_two_bands() || *(const volatile uint32_t *)IC_MS_COUNTER - notice_at >= NOTICE_MS))
+        notice_end();
+    if (notice != 1u || open_now)
+        return;
+#ifdef IC_LOADER
+    if (ic__loader_busy)                   /* its banner is over the whole screen */
+        return;
+#endif
+#ifdef IC_UI_MODE_LIST
+    if (ic_ui_mode_list_open())            /* started from the mode list's button: after the list */
+        return;
+#endif
+    if (!ic_ui_two_bands() || (!ic__overlay_ready() && !ic_overlay_open(0, 272))) {
+        notice_end();
+        return;
+    }
+    ic__text_drop();
+    ic__overlay_locked = 0;
+    if (COLOUR) {
+        ic_gfx_fill(0, NOTICE_Y, 480, NOTICE_H, IC_COL_BG);
+        ic_gfx_frame(0, NOTICE_Y, 480, NOTICE_H, 0, IC_COL_DIALOG_FRAME);
+    } else {
+        ic_overlay_background(0xFF000000u);
+        ic_overlay_clear();
+    }
+    notice_line(NOTICE_Y + 32u, notice_name, " BAND IS HIDDEN", IC_COL_TEXT);
+    notice_line(NOTICE_Y + 68u, "DUALWATCH OFF ", "SHOWS IT", IC_COL_TEXT_SUB);
+    ic_overlay_window(NOTICE_Y, NOTICE_H);
+    ic_overlay_show(1);
+    ic__overlay_locked = 1;
+    notice_at = *(const volatile uint32_t *)IC_MS_COUNTER;
+    notice = 2;
+    ic_log("launcher.band_hidden");
+}
+#else
+void ic_ui_band_notice(const char *name) { (void)name; }
+static void notice_hide(void) { }
+static void notice_end(void) { }
+static void notice_tick(void) { }
+#endif
+
 static int allowed(uint32_t i)
 {
 #ifdef IC_RADIO_MODE
     uint8_t mode = *(const volatile uint8_t *)IC_RADIO_MODE;
+#ifdef IC_RADIO_MODE_MAP
+    static const uint8_t map[][2] = { IC_RADIO_MODE_MAP };   /* the radio's number -> the SDK's (profile [mode_map]) */
+    for (uint32_t k = 0; k < sizeof map / sizeof map[0]; k++)
+        if (map[k][0] == mode) {
+            mode = map[k][1];
+            break;
+        }
+#endif
     return mode < 32u && (ic__launch_table[i].modes >> mode & 1u);
 #else
     return ic__launch_table[i].modes == 0xFFFFFFFFu;
@@ -181,6 +280,7 @@ static void open_list(void)
 #endif
     if (!ic__overlay_ready() && !ic_overlay_open(0, 272))
         return;
+    notice_end();
     ic__launch_page = 0;
 #ifdef IC_LOADER
     if (ic__sd_loaded >= 0)                /* the page with the module in RAM */
@@ -227,6 +327,14 @@ uint32_t ic__launcher_key(uint32_t k)
 {
     uint32_t edge = k && k != prev_key;
     prev_key = k;
+    if (notice == 2u && edge) {            /* any key takes the notice off; EXIT does no more than that */
+        notice_end();
+        if (k == IC_KEY_EXIT) {
+            hold_grab = 1;
+            ic__sdk_grab(1);
+            return 0;
+        }
+    }
 #if defined(IC_LAUNCHER_ROWS) && defined(IC_LAUNCHER_KEY_PENDING)
     /* QUICK: the radio opens its QUICK menu at the press, so a hold left that
      * menu open under the list. The press is kept from the radio (the SDK's
@@ -331,7 +439,10 @@ static int function_page_2(void)
 #ifdef IC_LAUNCHER_FUNC_SCREEN
     return *(const volatile uint8_t *)IC_LAUNCHER_FUNC_SCREEN == IC_LAUNCHER_FUNC_SCREEN_OPEN
         && *(const volatile uint8_t *)IC_LAUNCHER_FUNC_PAGE == IC_LAUNCHER_FUNC_PAGE_2
-        && *(const volatile uint8_t *)IC_LAUNCHER_POPUP == 0u;
+#ifdef IC_LAUNCHER_POPUP                    /* none on the IC-9700: whatever opens there closes FUNCTION */
+        && *(const volatile uint8_t *)IC_LAUNCHER_POPUP == 0u
+#endif
+        ;
 #else
     return 0;
 #endif
@@ -365,6 +476,17 @@ void ic__launcher_touch(void)
     if (hold_grab && !t) {                 /* the finger is up: the radio gets the touch again */
         hold_grab = 0;
         ic__sdk_grab(0);
+    }
+    if (notice == 3u && !t)
+        notice_end();
+    if (notice == 2u && press) {           /* a touch takes the notice off; on it, the radio does not see the touch */
+        notice_hide();
+        notice = 3;                        /* and the modules keep off it until the finger is up */
+        if (y >= NOTICE_Y) {
+            hold_grab = 1;
+            ic__sdk_grab(1);
+        }
+        return;
     }
     /* the button on FUNCTION page 2: the list opens at the press, and the
      * grab hides this touch from the radio from this measurement on (the
@@ -442,6 +564,7 @@ void ic__launcher_tick(void)
 {
     ic__text_tick();                       /* ask for a frame while text waits */
     watch_quick();
+    notice_tick();
 #ifdef IC_DIAL_MAIN_AT
     watch_dial();
 #endif
@@ -467,6 +590,7 @@ void ic__launcher_banner(const char *what, const char *name, const char *detail,
 {
     if (!ic__overlay_ready())
         return;
+    notice_end();
     banner_on = 1;
     ic__sdk_grab(1);
     ic__overlay_locked = 0;
@@ -537,7 +661,7 @@ void ic__launcher_banner_off(void)
 }
 #endif
 
-int ic_launcher_open(void) { return (int)open_now; }
+int ic_launcher_open(void) { return open_now || notice; }
 uint32_t ic_launcher_epoch(void) { return epoch; }
 /* the overlay was set up again (overlay.c): the modules redraw theirs */
 void ic__launcher_redraw(void) { epoch++; }

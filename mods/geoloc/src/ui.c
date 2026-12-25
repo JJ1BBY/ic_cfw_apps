@@ -51,6 +51,7 @@
 #include <string.h>
 #include <math.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_ui.h"
 #include "geotab.h"
 #include "geoloc_ui.h"
@@ -293,7 +294,7 @@ static void near_line(const struct geotab_near *p, int hit, char *a, char *r)
 static const char *err_words(uint32_t err)
 {
     switch (err) {
-    case 1: return "TABLES MISSING OR UNREADABLE";
+    case 1: return "TABLES MISSING / BAD";
     case 2: return "TABLE HEADER MISMATCH";
     case 3: return "NOT ENOUGH MEMORY";
     case 4: return "TABLE DATA CORRUPT";
@@ -312,7 +313,7 @@ static void draw_begin(void)
 
 static void draw_end(void)
 {
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
 }
 
 static void draw_error(void)
@@ -326,14 +327,17 @@ static void draw_error(void)
 }
 
 /* the point's source tag (D-4), shown on row 0 after the locator:
- * "GPS" (a fix), "GPS--" (the setting is on but there is no fix now, so
- * the last point stays), "SET" (the entry screen's point, for this
+ * "GPS" (a fix), "MY" (typed into the radio: IC-9700, MY Position; used
+ * while there is no fix), "GPS--" (the setting is on but there is no fix
+ * now, so the last point stays), "SET" (the entry screen's point, for this
  * power-on), "CFG" (the SD settings file), "DEF" (the build settings).
  * ASCII only. */
 static const char *geo_src_tag(void)
 {
     if (geo_point_src == 2 && geo_gps_nofix == 0)
         return "GPS";
+    if (geo_point_src == 4)
+        return "MY";
     if (geo_set_gps == 1 && geo_gps_nofix == 1 && geo_manual == 0)
         return "GPS--";
     if (geo_point_src == 3)
@@ -578,7 +582,8 @@ static void draw_entry(void)
     if (ent_range)
         ic_overlay_print(4, ROW0_Y + 3 * ROW_H + 8, "OUT OF RANGE", 1, 1);
 
-    ic_overlay_print(4, ROW0_Y + 4 * ROW_H, "RIT/PBT FIELD  AF RIGHT  MULTI LEFT", 1, 1);
+    ic_overlay_print(4, ROW0_Y + 4 * ROW_H, ic_key_present(IC_KEY_AF) ? "RIT/PBT FIELD  AF LEFT  MULTI RIGHT"
+                                                                             : "RIT/PBT FIELD  MULTI RIGHT", 1, 1);
     ic_overlay_print(4, ROW0_Y + 4 * ROW_H + 8, "MIC_UP/DOWN +/-  "
                                            "OPEN-KEY SAVE  EXIT CANCEL", 1, 1);
 
@@ -715,8 +720,8 @@ static void deg_text(char *out, double brg)
  * numbers only. With double sin/cos here, the worker hung now and then in
  * the middle of this drawing while the display task drew the screen's
  * text (tests e and g); a needle point far off screen makes ic_gfx_tri walk
- * a huge range of lines. Why the doubles went wrong is not known (agents/
- * QUESTIONS.md D-5c); without them the hang did not come back. */
+ * a huge range of lines. Why the doubles went wrong is not
+ * known; without them the hang did not come back. */
 static const int16_t SIN_Q12[91] = {
     0, 71, 143, 214, 286, 357, 428, 499, 570, 641, 711, 782, 852, 921, 991, 1060, 1129, 1198, 1266,
     1334, 1401, 1468, 1534, 1600, 1666, 1731, 1796, 1860, 1923, 1986, 2048, 2110, 2171, 2231, 2290,
@@ -1074,7 +1079,7 @@ static void c_entry(int whole)
               (c == 2 && strchr(buf, '.')) || (c == 3 && len) || (c == 4 && !len));
     }
     txd(whole, 12, 228, "RIT/PBT FIELD", 14, C_SUB, IC_TEXT_LEFT);
-    txd(whole, 150, 228, "AF/MULTI CURSOR", 14, C_SUB, IC_TEXT_LEFT);
+    txd(whole, 150, 228, ic_key_present(IC_KEY_AF) ? "AF/MULTI CURSOR" : "MULTI CURSOR", 14, C_SUB, IC_TEXT_LEFT);
     txd(whole, 330, 228, "MIC UP/DN +/-", 14, C_SUB, IC_TEXT_LEFT);
     txd(whole, 12, 248, "OPEN KEY SAVE   EXIT CANCEL", 14, C_SUB, IC_TEXT_LEFT);
 }
@@ -1213,7 +1218,7 @@ void geo_ui_draw(void)
 
 int geo_ui_init(void)
 {
-    ok = (uint32_t)ic_overlay_open(0, 272);
+    ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
     if (ok) {
         ic_overlay_color(WHITE);
         ic_overlay_background(BLACK);
@@ -1313,7 +1318,9 @@ uint32_t on_key(uint32_t k)
                 if (ent_cur < 9) ent_cur++;
                 entry_changed();
             } else if (k == IC_KEY_MULTI && ent_field != 2) {
-                if (ent_cur > 0) ent_cur--;
+                /* round from the last digit to the first: every digit is reached without AF
+                 * (AF pressed is the IC-705's alone) */
+                ent_cur = ent_cur > 0 ? ent_cur - 1u : 9u;
                 entry_changed();
             } else if ((k == IC_KEY_MIC_UP || k == IC_KEY_MIC_DOWN) &&
                        ent_field != 2) {

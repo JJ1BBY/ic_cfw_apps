@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_ui.h"
 #include "msk.h"
 #include "ft8/message.h"
@@ -181,7 +182,10 @@ card:;
     if (cfg_cw) {
         /* as tools/meteor/msk144rx.py --cw writes: file, time, carrier, bits, text */
         p = line;
-        p = put(p, "IC705,");
+        for (const char *s = ic_model_name(); *s; s++)      /* "IC705" */
+            if (*s != '-')
+                *p++ = *s;
+        *p++ = ',';
         p = put2(p, c->hour);
         p = put2(p, c->min);
         p = put2(p, c->sec);
@@ -274,8 +278,8 @@ enum { D_FRAME = 1u, D_ROWS = 2u, D_BOTTOM = 4u, D_MARK = 8u, D_ALL = 15u };
 
 static void frame(void)
 {
-    ic_gfx_fill(0, TOP, 480, 120, IC_COL_BG);
-    ic_gfx_fill(0, TOP, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, TOP, IC_SCREEN_W, 120, IC_COL_BG);
+    ic_gfx_fill(0, TOP, IC_SCREEN_W, 1, IC_COL_FRAME);
     /* over the columns of the rows (12 pixels a character): HHMM, DF, the message */
     ic_gfx_text(4, HEAD_Y, "TIME", 1, IC_COL_TEXT_SUB);
     ic_gfx_text(4 + 5 * 12, HEAD_Y, "DF", 1, IC_COL_TEXT_SUB);
@@ -327,7 +331,7 @@ static void arrow(uint32_t x, int up, int on)
 static void bottom(void)
 {
     char b[40], *p = b;
-    ic_gfx_fill(0, BOT_Y - 2u, 480, 272u - (BOT_Y - 2u), IC_COL_BG);
+    ic_gfx_fill(0, BOT_Y - 2u, IC_SCREEN_W, IC_SCREEN_H - (BOT_Y - 2u), IC_COL_BG);
     const uint32_t khz = ic_frequency_hz() / 1000u;
     p = putn(p, (int32_t)(khz / 1000u));
     *p++ = '.';
@@ -352,11 +356,17 @@ static void mark(void)
     }
 }
 
+/* the band is hidden: the radio draws there, or shows its two bands (IC-9700: dualwatch; the owner, 2026-12-25) */
+static int covered(void)
+{
+    return msk_hidden || ic_ui_two_bands();
+}
+
 void on_tick(void)
 {
     if (!started) {
         started = 1;
-        ui_ok = (uint32_t)ic_overlay_open(0, 272);
+        ui_ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
         ic_log_u32("msk144.thread", ic_thread_start(worker, 0, 16384));
     }
     if (!msk_ready || !ui_ok || ic_launcher_open())
@@ -365,7 +375,7 @@ void on_tick(void)
         epoch = ic_launcher_epoch();
         dirty = D_ALL;
     }
-    if (!msk_on || msk_hidden) {
+    if (!msk_on || covered()) {
         if (shown) {
             ic_overlay_show(0);
             shown = 0;
@@ -411,7 +421,7 @@ void on_touch(void)
     int t = ic_touch(&x, &y);
     int press = t && !touching;
     touching = (uint32_t)t;
-    if (!press || !msk_on || msk_hidden || ic_launcher_open() || ic_ui_mode_list_open() || y < BOT_Y - 2u)
+    if (!press || !msk_on || covered() || ic_launcher_open() || ic_ui_mode_list_open() || y < BOT_Y - 2u)
         return;
     if (x >= 414u && x < 446u && top_row > 0u)
         top_row--;
@@ -426,7 +436,7 @@ void on_flip(const uint32_t *next)
     const uint16_t *fb = (const uint16_t *)*next;
     const uint16_t bg = ic_screen_background(fb);   /* black, or the IC-7300's blue (display type B) */
     uint32_t busy = 0;
-    for (uint32_t y = TOP + 4u; y < 272u && !busy; y += 24u)
+    for (uint32_t y = TOP + 4u; y < IC_SCREEN_H && !busy; y += 24u)
         busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
     msk_hidden = busy;
 }
@@ -434,6 +444,8 @@ void on_flip(const uint32_t *next)
 void on_launch(void)
 {
     msk_on = !msk_on;
+    if (msk_on)
+        ic_ui_band_notice("MSK144");
     ic_log(msk_on ? "msk144.on" : "msk144.off");
 }
 

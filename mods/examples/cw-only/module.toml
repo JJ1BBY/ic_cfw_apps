@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.cw-only"
 name = "CW のときだけ使える見本"
 version = "0.1.0"

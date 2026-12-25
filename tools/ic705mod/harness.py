@@ -34,7 +34,7 @@ from . import build as B
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "core" / "profiles"
 SDK = ROOT / "sdk"
-SDK_VERSION = (0, 2, 0)
+SDK_VERSION = (0, 2, 3)
 
 # SDK functions each permission allows a module to call; memset/memcpy and
 # the compiler's helper routines are always allowed.
@@ -42,7 +42,7 @@ PERMISSION_FUNCTIONS = {
     # ic__log: the SDK's log ring (sdk/src/runtime.c), read by FT8 to copy it to the card (mods/ft8/src/evlog.c)
     "log": {"ic_log", "ic_log_u32", "ic__log"},
     "time.read": {"ic_tick_count", "ic_clock"},
-    "radio.read": {"ic_frequency_hz", "ic_ui_mode_list_open", "ic_cw_pitch_hz", "ic_tx_state", "ic_my_call",
+    "radio.read": {"ic_frequency_hz", "ic_tx_frequency_hz", "ic_ui_mode_list_open", "ic_ui_two_bands", "ic_my_position", "ic_cw_pitch_hz", "ic_tx_state", "ic_my_call",
                    "ic_cw_busy", "ic_cw_wpm", "ic_cw_breakin"},
     "radio.preset": {"ic_preset_active", "ic_preset_load", "ic_preset_unload"},
     "radio.tune": {"ic_radio_tune", "ic_radio_mode"},
@@ -67,7 +67,7 @@ PERMISSION_FUNCTIONS = {
                 "ic_gfx_tri", "ic_gfx_circle", "ic_gfx_text", "ic_gfx_text_width", "ic_gfx_dim",
                 "ic_ui_panel", "ic_ui_title", "ic_ui_button", "ic_ui_list_row", "ic_ui_scrollbar",
                 "ic_ui_side_buttons", "ic_ui_dialog", "ic_ui_dialog_hit",
-                "ic_text", "ic_text_sjis", "ic_text_pending"},
+                "ic_text", "ic_text_sjis", "ic_text_pending", "ic_ui_band_notice"},
     # SDK 0.2: every transmission through ic_tx_request; the radio's own
     # voice TX start/stop and the CW keyer's send/stop are the SDK's alone
     "tx": {"ic_tx_request", "ic_tx_state_of", "ic_tx_end", "ic_tx_channel_busy",
@@ -99,9 +99,10 @@ THIRD_PARTY = "third_party"
 # They are compiled as the module's own sources are (its flags,
 # -Wall -Werror, its settings header), not as third-party code.
 SHARED_RE = re.compile(r"^mods/(?:[a-z0-9][a-z0-9_-]*/)+src/[^/*?]+\.c$")
-ALWAYS_ALLOWED = {"memset", "memcpy", "ic_launcher_open", "ic_launcher_epoch", "ic_module_stopping", "ic_has"}
+ALWAYS_ALLOWED = {"memset", "memcpy", "ic_launcher_open", "ic_launcher_epoch", "ic_module_stopping", "ic_has",
+                  "ic_radio_info"}
 ALWAYS_ALLOWED_PREFIX = "__aeabi_"
-# The user's decision (2026-11-27, CLAUDE.md): "送信範囲は法令で決まっているが
+# The user's decision (2026-11-27): "送信範囲は法令で決まっているが
 # 変調方法のFT8は問題ない". Changing the transmit frequency range (band
 # edges etc.) is never built; transmitting with a modulation such as FT8
 # (transmit audio, PTT) is the permission "tx" (hook audio.tx, ic_voice_tx_*,
@@ -159,8 +160,256 @@ class Profile:
 
     @classmethod
     def load(cls, path: Path) -> "Profile":
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        """A profile file, checked (check_profile): an item that is missing, not known or of a wrong
+        kind stops here with the file's and the item's name, not later as a default or a KeyError."""
+        try:
+            data = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:                 # ValueError: bad TOML, bad UTF-8
+            raise HarnessError(f"{path.name}: cannot be read as a profile ({type(e).__name__}: {e})") from None
+        check_profile(data, path.name)
         return cls(data["firmware"]["id"], data)
+
+
+# What a profile may hold (core/profiles/*.toml), section by section: the items a section must
+# have when it is there, and the ones it may have. A section is a function of the radio joined
+# to the SDK: a radio without the function leaves the section out (its code is then not built,
+# sdk/src #ifdef); a section that is there must be whole. A third radio adds a profile, and a
+# new item only here and where it is used.
+PROFILE_ALWAYS = ("firmware", "memory", "sites", "hooks")
+PROFILE_SECTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    # section: (must have, may have)
+    "firmware": (("id", "name", "program_sha256", "program_base"), ("main_md5",)),
+    "memory": (("code_start", "code_end"), ("heap_a", "heap_b", "heap_b_cached", "run")),
+    "sdk": ((), ("icm", "lacks", "lacks_functions", "sd_root")),
+    "fw_heap": (("malloc", "lock", "unlock", "free_list", "ready", "cap", "reserve"), ()),
+    "code_heap": (("bytes", "reserve", "malloc", "lock", "unlock", "free_list", "ready", "when"), ()),
+    "overlay": ((), ("color", "buffer")),
+    "text": (("draw", "width", "choose_config", "image", "surface", "get_surface", "get_context", "make_current",
+              "query_surface", "finish", "getfv", "setfv", "geti", "seti", "display", "wake_flag", "wake"),
+             ("bind", "clear", "context", "layers", "layer", "heights_at", "surfaces_at", "vg_clear", "font_cache")),
+    "rtos": (("thread_create", "delay", "worker_priority"), ()),
+    "rtos_extend": (("tasks", "max_tasks", "tcb_size", "tcb_block", "tcb_pool", "tcb_pool_refs", "active",
+                     "active_refs", "task_create", "stacks"), ()),
+    "clock": (("base",), ("order",)),
+    "gps": (("pos", "mode", "when"), ("valid", "select")),
+    "dv": (("put", "free", "clear", "queue", "owner", "owner_take", "usbb_ring", "usbb_read", "auto", "fast", "my",
+            "mode_dv"), ()),
+    "radio": (("freq",), ("mode", "my_call", "cw_pitch", "tx_state", "tx_check", "power", "power_off", "ms_counter",
+                           "tx_freq", "tx_freq_side", "tx_freq_bad", "my_position")),
+    "cw_keyer": (("state", "ring", "start", "stop_fifo", "stop_memory", "breakin", "vfo_table", "mode_kind"),
+                 ("wpm", "vfo_select")),
+    "ui": ((), ("mode_list", "mode_list_open", "activity", "idle", "two_bands")),
+    "tune": (("data", "set_freq", "set_mode"), ("refuse",)),
+    "preset": (("select", "load", "active", "unload", "list"), ()),
+    "voice_tx": (("send", "stop", "state", "table", "rescan", "rescan_busy", "wav_rate"), ()),
+    "net": (("socket", "close", "connect", "send", "recv", "setsockopt", "resolve", "address", "mode", "status"),
+            ("refuse_own",)),
+    "fs": (("create", "open", "close", "read", "write", "seek", "delete", "wait", "mode_write", "mode_read",
+            "mode_append", "wait_code"), ()),
+    "borrow": ((), ("picture",)),
+    "mode_button": (("from", "to", "face", "cover", "text", "hit", "close"), ()),
+    "capture": (("buffer",), ()),
+    "touch": (("block", "state"), ()),
+    "front": (("table",), ()),
+    "dial": (("main", "multi", "seen_main", "seen_multi"), ("pbt", "seen_pbt", "af", "seen_af")),
+    "launcher": (("rows", "quick"), ("key_pending", "function_screen", "function_screen_open", "function_page",
+                                     "function_page_2", "popup")),
+    "pin_log": (("watch", "span_ms"), ()),
+    "version_display": (("boot_literal", "boot_max", "info_value", "info_spare", "info_len"), ()),
+    "side_switch": (("power_port", "power_bit", "ms_counter", "hold_ms", "max_ms", "side_flag", "write_marker"),
+                    ("marker_in_program", "marker_at", "done_flag", "rearm_gap_ms")),
+    "update_guard": (("site", "error"), ("enabled",)),
+}
+# sections with a shape of their own (checked below): the sites and hooks, the key tables, the list
+# of places ic_touch_inject may press
+# [net] kind = "lan": the wired LAN's TCP/IP library (the IC-9700) instead of the WLAN part's driver
+NET_LAN_ITEMS = (("kind", "socket", "close", "connect", "send", "recv", "blocking", "last_error", "sem_wait", "sem_release",
+                  "name_sem", "name_set", "name_wait", "link", "ready", "lease", "settings", "refuse_own"), ())
+PROFILE_OTHER = ("sites", "hooks", "keys", "key_map", "mode_map", "touch_targets", "tx_refuse")
+# items that come together or not at all
+PROFILE_TOGETHER = {
+    "gps": [("valid", "select")],
+    "text": [("bind", "clear", "context", "layers", "layer", "heights_at", "surfaces_at")],
+    "radio": [("power", "power_off")],
+    "dial": [("pbt", "seen_pbt")],
+    "ui": [("mode_list", "mode_list_open")],
+    "launcher": [("function_screen", "function_screen_open", "function_page", "function_page_2", "popup")],
+    "borrow.picture": [("base", "size")],
+}
+SITE_ITEMS = (("at", "original", "context"), ())
+AUDIO_TX_BLOCK = 6                      # sdk/include/ic705.h IC_AUDIO_TX_BLOCK
+SITE_CONTEXTS = ("task", "irq")
+HOOK_ITEMS = (("site", "kind", "permissions"),
+              ("signature", "description", "only_nonzero", "always", "only_when", "after_call", "before_call",
+               "writable", "buffer", "pick", "half_rate", "judge_r2"))
+# the kinds _dispatch_source builds, and what a kind needs of its hook besides
+HOOK_KINDS = {"before": (), "before_r0": (), "before_r2": (), "before_r0_r1": (), "before_buffer": ("buffer",),
+              "after": (), "after_r1": (), "after_args4": (), "after_r0_r1": ("after_call",),
+              "after_result": (), "filter_result": (), "guard": ()}
+TX_REFUSE_ITEMS = (("name", "at", "mask", "value"), ())
+MODE_BUTTON_SIZES = {"from": 4, "to": 2, "cover": 2, "text": 2, "hit": 4, "close": 2}
+TOUCH_TARGET_ITEMS = (("name", "rect", "when_at", "when_value"), ())
+
+
+def _check_items(where: str, table, spec: tuple[tuple[str, ...], tuple[str, ...]]) -> None:
+    must, may = spec
+    if not isinstance(table, dict):
+        raise HarnessError(f"{where} must be a table")
+    lacks = [k for k in must if k not in table]
+    if lacks:
+        raise HarnessError(f"{where} lacks {', '.join(lacks)}")
+    extra = [k for k in table if k not in must and k not in may]
+    if extra:
+        raise HarnessError(f"{where} has {', '.join(map(str, extra))}, which {'is' if len(extra) == 1 else 'are'} "
+                           f"not known (known: {', '.join((*must, *may))})")
+
+
+def check_profile(data: dict, name: str = "profile") -> None:
+    """Refuse a profile with a section or an item missing, unknown or of a wrong shape, naming it."""
+    for sec in PROFILE_ALWAYS:
+        if sec not in data:
+            raise HarnessError(f"{name}: no [{sec}]")
+    for sec, table in data.items():
+        where = f"{name} [{sec}]"
+        if sec == "net" and isinstance(table, dict) and "kind" in table:
+            if table["kind"] != "lan":
+                raise HarnessError(f'{where} kind must be "lan" (the WLAN\'s has none)')
+            _check_items(where, table, NET_LAN_ITEMS)
+        elif sec in PROFILE_SECTIONS:
+            _check_items(where, table, PROFILE_SECTIONS[sec])
+        elif sec not in PROFILE_OTHER:
+            raise HarnessError(f"{where} is not a section the harness knows "
+                               f"(known: {', '.join((*PROFILE_SECTIONS, *PROFILE_OTHER))})")
+    for sec, groups in PROFILE_TOGETHER.items():
+        table = data
+        for part in sec.split("."):
+            table = table.get(part) if isinstance(table, dict) else None
+        if table is None:
+            continue
+        if sec == "borrow.picture":
+            _check_items(f"{name} [{sec}]", table, (groups[0], ()))
+            continue
+        for g in groups:
+            have = [k for k in g if k in table]
+            if have and len(have) != len(g):
+                raise HarnessError(f"{name} [{sec}]: {', '.join(g)} come together; it lacks "
+                                   f"{', '.join(k for k in g if k not in table)}")
+    popup = data.get("launcher", {}).get("popup", False)
+    if popup is not False and type(popup) is not int:
+        raise HarnessError(f"{name} [launcher]: popup is an address, or false (nothing opens over the FUNCTION screen)")
+    tx = data.get("text")
+    if tx is not None and ("context" in tx) == ("vg_clear" in tx):
+        # sdk/src/text.c draws one of two ways: into a layer lent by the firmware, or into its own surface
+        raise HarnessError(f"{name} [text]: give bind, clear, context, layers (the firmware's layer) or "
+                           "vg_clear (the SDK's own surface), one of the two")
+    if "voice_tx" in data:
+        # The transmit requests (sdk/src/tx.c) are built with [voice_tx]. They must have the radio's own
+        # "may transmit now" judgement to ask before keying (the owner's rules for transmitting:
+        # the stock judgement stays in the path), the transmit state and the millisecond counter of the
+        # time-out: without one of them tx.c would transmit unchecked, or leave the requests out silently.
+        r = data.get("radio", {})
+        lacks = [k for k in ("tx_state", "tx_check") if k not in r]
+        if "ms_counter" not in r and "ms_counter" not in data.get("side_switch", {}):
+            lacks.append("ms_counter")
+        if lacks:
+            raise HarnessError(f"{name}: [voice_tx] (transmitting) needs [radio] {', '.join(lacks)}")
+    fw, mem = data["firmware"], data["memory"]
+    if not isinstance(fw["id"], str) or not re.fullmatch(r"[0-9A-Za-z]+-[0-9]+\.[0-9]+(-[0-9A-Za-z]+)?", fw["id"]):
+        raise HarnessError(f"{name} [firmware] id {fw['id']!r} must be <model>-<version>[-<region>], e.g. 705-1.40-J")
+    if not isinstance(fw["program_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", fw["program_sha256"]):
+        raise HarnessError(f"{name} [firmware] program_sha256 must be 64 hex digits (lower case)")
+    if not mem["code_start"] < mem["code_end"] or fw["program_base"] >= mem["code_start"]:
+        raise HarnessError(f"{name} [memory]: program_base < code_start < code_end does not hold")
+    for k in ("heap_a", "heap_b"):
+        if k in mem and not (isinstance(mem[k], list) and len(mem[k]) == 2 and mem[k][0] < mem[k][1]):
+            raise HarnessError(f"{name} [memory] {k} must be [start, end]")
+    sites, hooks = data["sites"], data["hooks"]
+    if "run" in mem:
+        r = mem["run"]
+        if not (isinstance(r, list) and len(r) == 2 and all(isinstance(x, int) and not x & 0xFF for x in r)
+                and mem["code_end"] <= r[0] < r[1]):
+            raise HarnessError(f"{name} [memory] run must be [start, end], multiples of 0x100, above code_end")
+    if ("run" in mem) != ("early" in sites):
+        raise HarnessError(f"{name}: [memory] run and [sites.early] come together (the resident part is copied to "
+                           "`run` by the call at that site)")
+    for s, table in sites.items():
+        _check_items(f"{name} [sites.{s}]", table, SITE_ITEMS)
+        if table["context"] not in SITE_CONTEXTS:
+            raise HarnessError(f"{name} [sites.{s}] context {table['context']!r} must be one of {', '.join(SITE_CONTEXTS)}")
+    if "ui.tick" not in hooks:
+        raise HarnessError(f"{name}: no [hooks.\"ui.tick\"] (the SDK's own tick hangs on it)")
+    for h, spec in hooks.items():
+        where = f'{name} [hooks."{h}"]'
+        _check_items(where, spec, HOOK_ITEMS)
+        if spec["kind"] not in HOOK_KINDS:
+            raise HarnessError(f"{where} kind {spec['kind']!r} is not one of {', '.join(sorted(HOOK_KINDS))}")
+        lacks = [k for k in HOOK_KINDS[spec["kind"]] if k not in spec]
+        if lacks:
+            raise HarnessError(f"{where}: kind {spec['kind']} needs {', '.join(lacks)}")
+        if "pick" in spec:
+            _check_items(f"{where} pick", spec["pick"], (("step", "count"), ()))
+            if spec["kind"] != "before_r0" or any(type(v) is not int or v < 1 for v in spec["pick"].values()):
+                raise HarnessError(f"{where}: pick is for kind before_r0, step and count 1 or more")
+        if "half_rate" in spec and (spec["kind"] != "before_r0" or "pick" in spec or spec["half_rate"] != 2 * AUDIO_TX_BLOCK):
+            raise HarnessError(f"{where}: half_rate is for kind before_r0 without pick, and {2 * AUDIO_TX_BLOCK} samples")
+        if "judge_r2" in spec and (spec["kind"] != "before_r0_r1" or type(spec["judge_r2"]) is not int):
+            raise HarnessError(f"{where}: judge_r2 (a function of the firmware) is for kind before_r0_r1")
+        for s in ([spec["site"]] if isinstance(spec["site"], str) else spec["site"]):
+            if s == "early":
+                raise HarnessError(f"{where}: [sites.early] is the resident part's own copy, not a hook's")
+            if s not in sites:
+                raise HarnessError(f"{where} names the site {s!r}, which [sites] does not have")
+        bad = [p for p in spec["permissions"] if p not in KNOWN_PERMISSIONS]
+        if bad:
+            raise HarnessError(f"{where}: unknown permissions {bad}")
+    ug = data.get("update_guard")
+    if ug and ug["site"] not in sites:
+        raise HarnessError(f"{name} [update_guard] names the site {ug['site']!r}, which [sites] does not have")
+    for i, t in enumerate(data.get("touch_targets", [])):
+        _check_items(f"{name} [[touch_targets]] {i + 1}", t, TOUCH_TARGET_ITEMS)
+        if not (isinstance(t["rect"], list) and len(t["rect"]) == 4):
+            raise HarnessError(f"{name} [[touch_targets]] {i + 1}: rect must be [x0, y0, x1, y1]")
+    for k in ("valid", "select"):
+        v = data.get("gps", {}).get(k)
+        if v is not None and not (isinstance(v, list) and len(v) == 2 and all(type(x) is int for x in v)
+                                  and 0 < v[1] < 0x100):
+            raise HarnessError(f"{name} [gps] {k} must be [address, {'mask' if k == 'valid' else 'value'} of one byte]")
+    mp = data.get("radio", {}).get("my_position")
+    if mp is not None and not (isinstance(mp, list) and len(mp) == 3 and all(type(v) is int for v in mp)):
+        raise HarnessError(f"{name} [radio] my_position must be [address, the choice's address, its value]")
+    tb = data.get("ui", {}).get("two_bands")
+    if tb is not None and not (isinstance(tb, list) and len(tb) == 2 and all(type(v) is int for v in tb)
+                               and 0 < tb[1] < 0x100):
+        raise HarnessError(f"{name} [ui] two_bands must be [address, mask of one byte]")
+    mm = data.get("mode_map", {})
+    if any(not k.isdecimal() or v not in MODE_BITS.values() for k, v in mm.items()):
+        raise HarnessError(f"{name} [mode_map] must be \"<the radio's number>\" = <the SDK's, {MODE_BITS}>")
+    for i, t in enumerate(data.get("tx_refuse", [])):
+        where = f"{name} [[tx_refuse]] {i + 1}"
+        _check_items(where, t, TX_REFUSE_ITEMS)
+        if not (0 < t["mask"] < 256 and t["value"] & ~t["mask"] == 0):
+            raise HarnessError(f"{where}: mask must be 1..255 and value within it (they are of the byte at `at`)")
+    mb = data.get("mode_button")
+    if mb:
+        where = f"{name} [mode_button]"
+        for k, n in MODE_BUTTON_SIZES.items():
+            if not (isinstance(mb[k], list) and len(mb[k]) == n and all(isinstance(x, int) and 0 <= x < 480 for x in mb[k])):
+                raise HarnessError(f"{where} {k} must be {n} numbers within the screen")
+        x, y = mb["close"]
+        if not any(t["rect"][0] <= x <= t["rect"][2] and t["rect"][1] <= y <= t["rect"][3]
+                   for t in data.get("touch_targets", [])):
+            raise HarnessError(f"{where} close is in none of the [[touch_targets]] (ic_touch_inject would refuse it)")
+    bad = [p for p in data.get("sdk", {}).get("lacks", []) if p not in KNOWN_PERMISSIONS]
+    if bad:
+        raise HarnessError(f"{name} [sdk] lacks: unknown permissions {bad}")
+
+
+def run_area(profile: Profile) -> tuple[int, int]:
+    """Where the resident part and the module run: [memory] run when the profile has it (they are
+    copied there early in the start, split.early_copy), else code_start..code_end, where the program
+    image itself puts them."""
+    mem = profile.data["memory"]
+    return tuple(mem["run"]) if "run" in mem else (mem["code_start"], mem["code_end"])
 
 
 def all_profiles() -> list[Profile]:
@@ -182,6 +431,15 @@ def detect_profile(program: bytes) -> Profile:
 MODELS_FILE = ROOT / "core" / "models.toml"
 
 
+# A model's row: what every row has, and what a radio not analysed yet may leave out (Model.need)
+MODEL_ALWAYS = ("name", "profiles", "bit", "icm")
+MODEL_LATER = ("fpu", "missing", "fw_heap_total", "fw_heap_cap", "fw_heap_reserve", "dat", "screen",
+               "rx_ranges", "net")
+MODEL_MAY = ("fw_heap_declare", "fw_heap_from", "require", "heap_code")
+NET_KINDS = {"none": 0, "wlan": 1, "lan": 2}                # sdk/include/ic705_radio.h IC_NET_KIND_*
+ICM_FORMATS = (3, 4)                 # the module file formats (split.py)
+
+
 @dataclass
 class Model:
     id: str
@@ -191,17 +449,102 @@ class Model:
     def name(self) -> str:
         return self.data["name"]
 
+    def need(self, key: str):
+        """An item of the row that a radio not analysed yet leaves out: asking for it stops the
+        build, it never becomes a default."""
+        if key not in self.data:
+            raise HarnessError(f"{MODELS_FILE.name} [{self.id}]: {key} is not set (not known yet for the {self.name})")
+        return self.data[key]
+
     @property
     def fpu(self) -> list[str]:
-        return self.data["fpu"]
+        return self.need("fpu")
 
     @property
     def missing(self) -> dict:
-        return self.data.get("missing", {})
+        return self.need("missing")
+
+    @property
+    def bit(self) -> int:
+        return self.data["bit"]
+
+    @property
+    def icm(self) -> list[int]:
+        return self.data["icm"]
+
+    @property
+    def dat(self) -> str:
+        return self.need("dat")
+
+    @property
+    def screen(self) -> tuple[int, int]:
+        return tuple(self.need("screen"))
+
+
+def sdk_screen() -> tuple[int, int]:
+    """IC_SCREEN_W / IC_SCREEN_H of sdk/include/ic705.h: the screen the modules are written for."""
+    text = (SDK / "include" / "ic705.h").read_text(encoding="utf-8")
+    m = [re.search(rf"^#define IC_SCREEN_{k} (\d+)u$", text, re.M) for k in "WH"]
+    if not all(m):
+        raise HarnessError("sdk/include/ic705.h: IC_SCREEN_W / IC_SCREEN_H not found")
+    return int(m[0][1]), int(m[1][1])
+
+
+def check_models(data: dict, name: str = MODELS_FILE.name) -> None:
+    """Refuse a model table with a row's item missing, unknown or wrong, naming it."""
+    if not data:
+        raise HarnessError(f"{name}: no model")
+    bits, heads = {}, {}
+    for mid, row in data.items():
+        where = f"{name} [{mid}]"
+        _check_items(where, row, (MODEL_ALWAYS, (*MODEL_LATER, *MODEL_MAY)))
+        if not re.fullmatch(r"ic[0-9a-z]+", mid):
+            raise HarnessError(f"{where}: a model's id is ic<letters and digits>")
+        bit, icm, head = row["bit"], row["icm"], row["profiles"]
+        if isinstance(bit, bool) or not isinstance(bit, int) or bit <= 0 or bit & (bit - 1) or bit >= 1 << 32:
+            raise HarnessError(f"{where}: bit must be one bit of 32 (1, 2, 4, ...)")
+        if bit in bits:
+            raise HarnessError(f"{where}: bit {bit} is the {bits[bit]}'s already")
+        bits[bit] = mid
+        if not isinstance(icm, list) or not icm or any(x not in ICM_FORMATS for x in icm) or len(set(icm)) != len(icm):
+            raise HarnessError(f"{where}: icm must list module file formats ({', '.join(map(str, ICM_FORMATS))})")
+        if not isinstance(head, str) or not re.fullmatch(r"[0-9A-Za-z]+-", head):
+            raise HarnessError(f"{where}: profiles must be the start of its profiles' ids, e.g. \"705-\"")
+        for other, h in heads.items():
+            if h.startswith(head) or head.startswith(h):
+                raise HarnessError(f"{where}: profiles {head!r} and the {other}'s {h!r} would take the same profile")
+        heads[mid] = head
+        if "fpu" in row and (not isinstance(row["fpu"], list) or not row["fpu"]
+                             or any(x not in FPU_BUILDS for x in row["fpu"])):
+            raise HarnessError(f"{where}: fpu must list floating-point builds ({', '.join(sorted(FPU_BUILDS))})")
+        sc = row.get("screen", [1, 1])
+        if not isinstance(sc, list) or len(sc) != 2 or any(isinstance(x, bool) or not isinstance(x, int) or x <= 0 for x in sc):
+            raise HarnessError(f"{where}: screen must be [width, height] in pixels")
+        if row.get("net", "none") not in NET_KINDS:
+            raise HarnessError(f"{where}: net must be one of {', '.join(NET_KINDS)}")
+        rx = row.get("rx_ranges", [[0, 1]])
+        if not (isinstance(rx, list) and 0 < len(rx) <= 4 and all(
+                isinstance(r, list) and len(r) == 2 and 0 <= r[0] < r[1] < 1 << 32 for r in rx)):
+            raise HarnessError(f"{where}: rx_ranges must be 1 to 4 [lowest, highest] in Hz")
+        for sec, items in row.get("require", {}).items():
+            if sec not in PROFILE_SECTIONS or not items or not all(re.fullmatch(r"[a-z_]+\.[a-z_0-9]+", x) for x in items):
+                raise HarnessError(f"{where} require {sec}: a profile's section and items \"<section>.<key>\"")
+        for perm, why in row.get("missing", {}).items():
+            if perm not in KNOWN_PERMISSIONS:
+                raise HarnessError(f"{where} missing: {perm!r} is not a permission")
+            _check_items(f"{where} missing {perm}", why, (("reason", "hooks"), ()))
+        if not isinstance(row.get("heap_code", True), bool):
+            raise HarnessError(f"{where}: heap_code must be true or false")
+        if row.get("fw_heap_from", "heap_a") != "heap_a":
+            raise HarnessError(f"{where}: fw_heap_from, when given, is \"heap_a\"")
 
 
 def models() -> dict[str, Model]:
-    data = tomllib.loads(MODELS_FILE.read_text(encoding="utf-8"))
+    try:
+        data = tomllib.loads(MODELS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise HarnessError(f"{MODELS_FILE.name}: cannot be read ({type(e).__name__}: {e})") from None
+    check_models(data)
     return {k: Model(k, v) for k, v in data.items()}
 
 
@@ -222,10 +565,10 @@ def model_of(profile: Profile) -> Model:
 def fw_heap_limits(model: Model, profile: Profile | None = None) -> dict:
     """{cap, reserve, declare} for ic_fw_alloc: the profile's [fw_heap] when it has one
     (never above the model's), else the model's."""
-    cap, reserve = model.data["fw_heap_cap"], model.data["fw_heap_reserve"]
+    cap, reserve = model.need("fw_heap_cap"), model.need("fw_heap_reserve")
     h = profile.data.get("fw_heap") if profile else None
     if h:
-        if h["cap"] > cap or h["cap"] > model.data["fw_heap_total"]:
+        if h["cap"] > cap or h["cap"] > model.need("fw_heap_total"):
             raise HarnessError(f"profile {profile.id}: [fw_heap] cap {h['cap']} is above the {model.name}'s "
                                f"limit {cap} ({MODELS_FILE.name})")
         cap, reserve = h["cap"], h["reserve"]
@@ -239,7 +582,55 @@ def target(profile: Profile, model: str | None = None, fpu: str | None = None) -
     if model is not None and model != m.id:
         want = get_model(model)
         raise HarnessError(f"the firmware ({profile.id}) is for the {m.name}, not the {want.name}")
+    check_screen(m)
+    check_required(m, profile)
+    ch = profile.data.get("code_heap")
+    if ch and (ch["bytes"] % 64 or ch["bytes"] + 64 > m.need("fw_heap_cap") or ch["reserve"] < m.need("fw_heap_reserve")):
+        raise HarnessError(f"{profile.id} [code_heap]: bytes (a multiple of 64) + 64 must be at most {m.need('fw_heap_cap')} "
+                           f"and reserve at least {m.need('fw_heap_reserve')} ({MODELS_FILE.name} [{m.id}])")
     return m, check_fpu(m, fpu)
+
+
+def check_required(m: Model, profile: Profile) -> None:
+    """core/models.toml [<model>.require]: what this radio's profile must hold along with a section."""
+    lacks = []
+    for sec, items in m.data.get("require", {}).items():
+        if sec not in profile.data:
+            continue
+        for item in items:
+            s, k = item.split(".", 1)
+            have = (any(t["name"] == k for t in profile.data.get("tx_refuse", [])) if s == "tx_refuse"
+                    else profile.data.get(s, {}).get(k) is True)
+            if not have:
+                lacks.append(f"[{sec}] needs {item}")
+    if lacks:
+        raise HarnessError(f"{profile.id}: {'; '.join(lacks)} (the {m.name}, {MODELS_FILE.name} require)")
+
+
+def radio_info_source(profile: Profile) -> str:
+    """C for ic__radio_info (sdk/include/ic705_radio.h): the radio's facts for modules."""
+    m = model_of(profile)
+    if len(m.name) > 11:
+        raise HarnessError(f"{MODELS_FILE.name} [{m.id}]: name is longer than 11 characters")
+    keys = [0] * 4
+    codes = key_map(profile).values() or [k["code"] for k in profile.data.get("keys", {}).values() if isinstance(k, dict)]
+    for c in codes:
+        keys[c >> 5] |= 1 << (c & 31)
+    rx = ", ".join(f"{{ {lo}u, {hi}u }}" for lo, hi in m.need("rx_ranges"))
+    mb = profile.data.get("mode_button")
+    button = ", ".join(str(x) for x in (*mb["from"], *mb["to"], mb["face"], *mb["cover"], *mb["text"], *mb["hit"],
+                                        *mb["close"])) if mb else "0"
+    return ('#include "ic705_radio.h"\n'
+            f'const struct ic_radio_info ic__radio_info = {{ sizeof(struct ic_radio_info), "{m.name}", '
+            f"{{ {', '.join(f'{k:#x}u' for k in keys)} }}, {{ {rx} }}, {NET_KINDS[m.need('net')]}u, {{ {button} }}, "
+            f"{profile.data.get('voice_tx', {}).get('wav_rate', 0)}u }};")
+
+
+def check_screen(m: Model) -> None:
+    """The modules are written for the SDK's screen (ic705.h): a radio with another is refused."""
+    if m.screen != sdk_screen():
+        raise HarnessError(f"the {m.name}'s screen is {m.screen[0]} x {m.screen[1]} ({MODELS_FILE.name}), the SDK's "
+                           f"{sdk_screen()[0]} x {sdk_screen()[1]} (sdk/include/ic705.h IC_SCREEN_W / _H)")
 
 
 def check_fpu(m: Model, fpu: str | None) -> str:
@@ -268,8 +659,20 @@ def check_model(mods: list["Module"], model: Model, profile: Profile | None = No
             used += [f"hook {h}" for h in why.get("hooks", []) if h in m.hooks]
             if used:
                 faults.append(f"{m.id}: the {model.name} {why['reason']} ({', '.join(used)})")
-    lim = fw_heap_limits(model, profile)
+    if not model.data.get("heap_code", True) and not any(
+            "code_heap" in p.data for p in all_profiles() if p.id.startswith(model.data["profiles"])):
+        # libraries and parts run where the loader reads them, in heap_a
+        for m in mods:
+            what = [k for k, have in (("a library ([depends] libraries)", m.raw.get("depends", {}).get("libraries")),
+                                      ("parts ([[part]])", m.raw.get("part")), ("a library itself", "library" in m.raw)) if have]
+            if what:
+                faults.append(f"{m.id}: {' and '.join(what)} would run in the SDK's heap, which cannot hold code on the "
+                              f"{model.name}")
     total = 0
+    if model.data.get("fw_heap_from") == "heap_a":
+        lim = {"cap": 0, "reserve": 0, "declare": False}   # nothing is borrowed: no limit to keep
+    else:
+        lim = fw_heap_limits(model, profile)
     for m in mods:
         n = m.resources.get("fw_heap_bytes")
         if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):
@@ -373,7 +776,8 @@ class Module:
             return set()
         out = set()
         for mdl in models().values():
-            for perm, why in mdl.missing.items():
+            # a radio not analysed yet (no `missing` in its row) adds none
+            for perm, why in mdl.data.get("missing", {}).items():
                 if perm in opt:
                     out |= set(why.get("hooks", []))
         if profile is not None:
@@ -457,7 +861,7 @@ class Module:
 
 
 # The launcher: [launcher] name, entry, order, modes
-MODE_BITS = {"LSB": 0, "USB": 1, "CW": 2, "CW-R": 3, "RTTY": 4, "RTTY-R": 5, "AM": 6, "FM": 7, "WFM": 8, "DV": 9}
+MODE_BITS = {"LSB": 0, "USB": 1, "CW": 2, "CW-R": 3, "RTTY": 4, "RTTY-R": 5, "AM": 6, "FM": 7, "WFM": 8, "DV": 9, "DD": 10}
 MODE_GROUPS = {"SSB": ["LSB", "USB"], "CWALL": ["CW", "CW-R"], "RTTYALL": ["RTTY", "RTTY-R"]}
 
 
@@ -905,8 +1309,10 @@ def version_display_patch(profile: Profile, program: bytes, image: bytearray, ba
     part's version strings. The profile holds only the addresses; the program is the one the profile
     was made for (detect_profile: its SHA-256), so the words there are the ones expected."""
     vd = profile.data.get("version_display")
-    if not vd or not all(k in syms for k in VERSION_SYMS):
+    if not vd:
         return []
+    if missing := [k for k in VERSION_SYMS if k not in syms]:
+        raise HarnessError(f"version_display: the resident part has no {', '.join(missing)}")
     if hashlib.sha256(program).hexdigest() != profile.data["firmware"]["program_sha256"]:
         raise HarnessError("version_display: the program is not the one this profile was made for")
     def stock(at):
@@ -962,6 +1368,8 @@ def core_defines(profile: Profile) -> list[str]:
     for k in ("heap_a", "heap_b"):
         if k in mem:
             out += [f"-DIC_{k.upper()}_START={mem[k][0]:#x}u", f"-DIC_{k.upper()}_END={mem[k][1]:#x}u"]
+    if any(h.get("half_rate") for h in profile.data.get("hooks", {}).values()):
+        out.append("-DIC_AUDIO_TX_HALF=1")
     if "voice_tx" in profile.data:
         v = profile.data["voice_tx"]
         out += [f"-DIC_VTX_SEND={v['send']:#x}u", f"-DIC_VTX_STOP={v['stop']:#x}u", f"-DIC_VTX_STATE={v['state']:#x}u",
@@ -973,12 +1381,25 @@ def core_defines(profile: Profile) -> list[str]:
                 ("create", "open", "close", "read", "write", "seek", "delete", "wait", "mode_write", "mode_read", "mode_append", "wait_code")]
     if "net" in profile.data:
         n = profile.data["net"]
-        out += [f"-DIC_NET_{k.upper()}={n[k]:#x}u" for k in
-                ("socket", "close", "connect", "send", "recv", "setsockopt", "resolve", "address", "mode", "status")]
+        kind = model_of(profile).need("net")
+        if n.get("kind", "wlan") != kind:
+            raise HarnessError(f"{profile.id}: [net] is for the {n.get('kind', 'wlan')}, {MODELS_FILE.name} says {kind}")
+        if kind == "lan":
+            out.append("-DIC_NET_LAN=1")
+            items = [k for k in NET_LAN_ITEMS[0] if k not in ("kind", "refuse_own")]
+        else:
+            items = ["socket", "close", "connect", "send", "recv", "setsockopt", "resolve", "address", "mode", "status"]
+        out += [f"-DIC_NET_{k.upper()}={n[k]:#x}u" for k in items]
+    if mem.get("heap_b_cached"):
+        out.append("-DIC_HEAP_B_CACHED=1")                 # no uncached RAM for it: written back by hand (text.c, overlay.c)
+    ch = profile.data.get("code_heap")
+    if ch:                                                 # libraries and parts in a block of the firmware's heap (runtime.c)
+        out += [f"-DIC_CODE_HEAP={ch['bytes']}u", f"-DIC_CODE_RESERVE={ch['reserve']}u",
+                *[f"-DIC_CODE_{k.upper()}={ch[k]:#x}u" for k in ("malloc", "lock", "unlock", "free_list", "ready")],
+                f"-DIC_CODE_WHEN_AT={ch['when'][0]:#x}u", f"-DIC_CODE_WHEN={ch['when'][1]}u"]
     heap_a_fw = model_of(profile).data.get("fw_heap_from") == "heap_a" and "fw_heap" not in profile.data
     if heap_a_fw:
         out.append("-DIC_FW_FROM_HEAP_A=1")                # ic_fw_alloc from heap_a (sdk/src/runtime.c)
-        out.append("-DIC_HEAP_B_CACHED=1")                 # the IC-7300: no uncached RAM known (the profile's [memory])
     if "fw_heap" in profile.data:
         h = profile.data["fw_heap"]
         out += [f"-DIC_FW_MALLOC={h['malloc']:#x}u", f"-DIC_FW_LOCK={h['lock']:#x}u", f"-DIC_FW_UNLOCK={h['unlock']:#x}u",
@@ -994,6 +1415,9 @@ def core_defines(profile: Profile) -> list[str]:
     if "gps" in profile.data:
         g = profile.data["gps"]
         out += [f"-DIC_GPS_POS={g['pos']:#x}u", f"-DIC_GPS_MODE={g['mode']:#x}u", f"-DIC_GPS_WHEN={g['when']:#x}u"]
+        if "valid" in g:                                   # a receiver that can be unplugged or not chosen
+            out += [f"-DIC_GPS_VALID_AT={g['valid'][0]:#x}u", f"-DIC_GPS_VALID={g['valid'][1]:#x}u",
+                    f"-DIC_GPS_SELECT_AT={g['select'][0]:#x}u", f"-DIC_GPS_SELECT={g['select'][1]}u"]
     if "launcher" in profile.data:
         lc = profile.data["launcher"]
         out += [f"-DIC_LAUNCHER_ROWS={lc['rows']:#x}u", f"-DIC_LAUNCHER_QUICK_ROW={lc['quick'][0]}u",
@@ -1002,22 +1426,41 @@ def core_defines(profile: Profile) -> list[str]:
             out += [f"-DIC_LAUNCHER_FUNC_SCREEN={lc['function_screen']:#x}u",
                     f"-DIC_LAUNCHER_FUNC_SCREEN_OPEN={lc['function_screen_open']:#x}u",
                     f"-DIC_LAUNCHER_FUNC_PAGE={lc['function_page']:#x}u",
-                    f"-DIC_LAUNCHER_FUNC_PAGE_2={lc['function_page_2']:#x}u",
-                    f"-DIC_LAUNCHER_POPUP={lc['popup']:#x}u"]
+                    f"-DIC_LAUNCHER_FUNC_PAGE_2={lc['function_page_2']:#x}u"]
+            if lc["popup"] is not False:                  # false: the profile says that nothing opens over the screen
+                out.append(f"-DIC_LAUNCHER_POPUP={lc['popup']:#x}u")
         if "key_pending" in lc:
             out.append(f"-DIC_LAUNCHER_KEY_PENDING={lc['key_pending']:#x}u")
     if "radio" in profile.data:
         out.append(f"-DIC_RADIO_FREQ={profile.data['radio']['freq']:#x}u")
+        if "my_position" in profile.data["radio"]:         # the 8 bytes, the choice's byte, its value for "typed in"
+            out += [f"-DIC_MY_POS{k}={v:#x}u" for k, v in zip(("", "_SELECT", "_MANUAL"), profile.data["radio"]["my_position"])]
         if "mode" in profile.data["radio"]:
             out.append(f"-DIC_RADIO_MODE={profile.data['radio']['mode']:#x}u")
+            mm = profile.data.get("mode_map")
+            if mm:                                         # the radio's numbers that are not the SDK's (MODE_BITS)
+                rows = ",".join(f"{{{int(k)}u,{v}u}}" for k, v in mm.items())
+                out.append(f"-DIC_RADIO_MODE_MAP={rows}")
         if "cw_pitch" in profile.data["radio"]:
             out.append(f"-DIC_RADIO_CW_PITCH={profile.data['radio']['cw_pitch']:#x}u")
         if "tx_state" in profile.data["radio"]:
             out.append(f"-DIC_RADIO_TX_STATE={profile.data['radio']['tx_state']:#x}u")
         if "my_call" in profile.data["radio"]:
             out.append(f"-DIC_RADIO_MY_CALL={profile.data['radio']['my_call']:#x}u")
+        if "tx_freq" in profile.data["radio"]:
+            out.append(f"-DIC_RADIO_TX_FREQ={profile.data['radio']['tx_freq']:#x}u")
+            if "tx_freq_side" in profile.data["radio"]:
+                at, bit = profile.data["radio"]["tx_freq_side"]
+                out += [f"-DIC_RADIO_TX_FREQ_SIDE={at:#x}u", f"-DIC_RADIO_TX_FREQ_SIDE_BIT={bit}u"]
+            if "tx_freq_bad" in profile.data["radio"]:
+                out.append(f"-DIC_RADIO_TX_FREQ_BAD={profile.data['radio']['tx_freq_bad']:#x}u")
         if "tx_check" in profile.data["radio"]:
             out.append(f"-DIC_TX_CHECK={profile.data['radio']['tx_check']:#x}u")
+    if profile.data.get("tx_refuse"):
+        rows = ",".join(f"{{{t['at']:#x}u,{t['mask']:#x}u,{t['value']:#x}u}}" for t in profile.data["tx_refuse"])
+        out.append(f"-DIC_TX_REFUSE={rows}")
+    if profile.data.get("net", {}).get("refuse_own"):
+        out.append("-DIC_NET_REFUSE_OWN=1")
     if "dv" in profile.data:
         d = profile.data["dv"]
         out += [f"-DIC_DV_{k.upper()}={d[k]:#x}u" for k in
@@ -1045,17 +1488,25 @@ def core_defines(profile: Profile) -> list[str]:
         out += [f"-DIC_CW_{k.upper()}={c[k]:#x}u" for k in (*need, "wpm", "vfo_select") if k in c]
     if "ui" in profile.data:
         u = profile.data["ui"]
-        out += [f"-DIC_UI_MODE_LIST={u['mode_list']:#x}u", f"-DIC_UI_MODE_LIST_OPEN={u['mode_list_open']:#x}u"]
+        if "two_bands" in u:                               # [address, mask]: any of the bits = two bands shown
+            at, mask = u["two_bands"]
+            out += [f"-DIC_UI_TWO_BANDS_AT={at:#x}u", f"-DIC_UI_TWO_BANDS_MASK={mask:#x}u"]
+        if "mode_list" in u:
+            out += [f"-DIC_UI_MODE_LIST={u['mode_list']:#x}u", f"-DIC_UI_MODE_LIST_OPEN={u['mode_list_open']:#x}u"]
     if "preset" in profile.data:
         p = profile.data["preset"]
         out += [f"-DIC_PRESET_SELECT={p['select']:#x}u", f"-DIC_PRESET_LOAD={p['load']:#x}u",
-                f"-DIC_PRESET_ACTIVE={p['active']:#x}u", f"-DIC_PRESET_UNLOAD={p['unload']:#x}u"]
+                f"-DIC_PRESET_ACTIVE={p['active']:#x}u", f"-DIC_PRESET_UNLOAD={p['unload']:#x}u",
+                f"-DIC_PRESET_LIST={p['list']:#x}u"]
     if "capture" in profile.data:
         out.append(f"-DIC_CAPTURE_BUF={profile.data['capture']['buffer']:#x}u")
     if "tune" in profile.data:
         t = profile.data["tune"]
         out += [f"-DIC_TUNE_DATA={t['data']:#x}u", f"-DIC_TUNE_SET_FREQ={t['set_freq']:#x}u",
                 f"-DIC_TUNE_SET_MODE={t['set_mode']:#x}u"]
+        if "refuse" in t:
+            at, mask, value = t["refuse"]
+            out += [f"-DIC_TUNE_REFUSE_AT={at:#x}u", f"-DIC_TUNE_REFUSE_MASK={mask:#x}u", f"-DIC_TUNE_REFUSE_VALUE={value:#x}u"]
     if "touch" in profile.data:
         t = profile.data["touch"]
         out += [f"-DIC_TOUCH_BLOCK={t['block']:#x}u", f"-DIC_TOUCH_STATE={t['state']:#x}u"]
@@ -1084,7 +1535,8 @@ def core_defines(profile: Profile) -> list[str]:
         out.append(f"-DIC_CLOCK_BASE={profile.data['clock']['base']:#x}u")
         order = profile.data["clock"].get("order", "smh")
         if order not in ("smh", "ymd"):
-            raise HarnessError("[clock] order: 'smh' (the IC-705's) or 'ymd' (the IC-7300's)")
+            raise HarnessError("[clock] order: 'smh' (second, minute, hour, ...; the default) or 'ymd' (year - 2000, "
+                               "month, day, weekday, hour, minute, second)")
         if order == "ymd":
             out.append("-DIC_CLOCK_YMD=1")       # year - 2000, month, day, weekday, hour, minute, second
     rt = profile.data.get("rtos")
@@ -1144,7 +1596,7 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
     asm = ["@ generated by tools/ic705mod/harness.py", ".syntax unified", ".arm",
            '.section .text.ic_sites, "ax"']
     c = ["/* generated by tools/ic705mod/harness.py */", "#include <stdint.h>",
-         "extern volatile uint32_t ic__ticks;"]
+         "extern volatile uint32_t ic__ticks;", radio_info_source(profile)]
     # where ic_touch_inject may press (the profile's [[touch_targets]]):
     # x0, y0, x1, y1, the 16-bit word to look at, the value it must hold
     tt = profile.data.get("touch_targets", [])
@@ -1287,6 +1739,22 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
             c.append(f"void {cname}(void)\n{{\n" + "\n".join(body) + "\n}")
         elif spec["kind"] in ("before_r0", "before_r2", "after_r1"):
             body = [f"    {s}((void *)r);" for _, _, s in handlers]
+            pick = spec.get("pick")
+            if pick:
+                # the handlers get `count` 16-bit samples, every `step`th of the original's (the IC-9700's
+                # receive audio: MAIN and SUB in turn); the original's buffer is only read
+                n, step = int(pick["count"]), int(pick["step"])
+                body = [f"    static int16_t ours[{n}];",
+                        f"    for (int i = 0; i < {n}; i++) ours[i] = ((const int16_t *)r)[{step} * i];",
+                        "    r = (uint32_t)ours;"] + body
+            if spec.get("half_rate"):
+                # the firmware's block has twice the samples (audio.tx on the IC-9700: 16 kHz): the handlers
+                # get every other one and what they change is brought to its rate (sdk/src/tx.c)
+                n = AUDIO_TX_BLOCK
+                c.append("void ic__tx_up2(int16_t *fw, const int16_t *x);")
+                body = [f"    int16_t half[{n}], *fw = (int16_t *)r;",
+                        f"    for (int i = 0; i < {n}; i++) half[i] = fw[2 * i];",
+                        "    r = (uint32_t)half;"] + body + ["    ic__tx_up2(fw, half);"]
             when = spec.get("only_when")
             if when:
                 # e.g. audio.tx only while the SDK's own transmit request is on the air (sdk/src/tx.c)
@@ -1322,7 +1790,10 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
             c.append(f"void {cname}(uint32_t a, uint32_t b)\n{{\n    if (ic__touch_skip()) {{ {post}(a, b); return; }}\n" +
                      "".join(f"    {s}();\n" for _, _, s in handlers) + f"    {post}(a, b);\n}}")
         elif spec["kind"] == "before_r0_r1":
-            c.append(f"void {cname}(uint32_t r, uint32_t n)\n{{\n" +
+            # judge_r2: only what the firmware's own judgement, asked with the original's third argument,
+            # answers 1 to (dv.slowdata on the IC-9700: not SUB's bytes while both bands are in DV)
+            judge = f"    if (((uint32_t (*)(uint32_t)){spec['judge_r2']:#x}u)(a2) != 1u) return;\n" if "judge_r2" in spec else ""
+            c.append(f"void {cname}(uint32_t r, uint32_t n{', uint32_t a2' if judge else ''})\n{{\n{judge}" +
                      "\n".join(f"    {s}((void *)r, n);" for _, _, s in handlers) + "\n}")
         else:
             cond = "    if (!r) return;\n" if spec.get("only_nonzero") else ""
@@ -1434,6 +1905,8 @@ def build(program: bytes, mod_dirs: list[Path], settings: dict[str, dict] | None
         raise HarnessError(f"{B.GCC} not found (Arm GNU Toolchain)")
     profile = detect_profile(program)
     mdl, fpu = target(profile, model, fpu)
+    if "run" in profile.data["memory"]:
+        raise HarnessError(f"{profile.id}: [memory] run needs the split build (--split, with --sd for module files)")
     mods = [Module.load(Path(p)) for p in mod_dirs]
     check_combination(mods, profile)
     check_model(mods, mdl, profile)
@@ -1577,8 +2050,8 @@ def source_hash(path: Path) -> str:
     return h.hexdigest()
 
 
-def _write_outputs_7300(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
-    """The IC-7300: program.bin, mod.dat (the user's DAT with the program put back by the public
+def _write_outputs_ic7300dat(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
+    """An IC-7300 DAT: program.bin, mod.dat (the user's DAT with the program put back by the public
     emulator's tools/ic7300dat with_program, the one combining step), flash_a.bin (the emulator's
     flash from that DAT, side A) and report.json."""
     F7 = emulator.ic7300dat()
@@ -1598,14 +2071,54 @@ def _write_outputs_7300(result: BuildResult, stock_dat: bytes, out: Path) -> dic
     return rep
 
 
+def _write_outputs_ic9700plain(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
+    """The IC-9700's plain DAT (tools/ic705plain/ic9700.py): program.bin, mod.plain.dat (the user's plain DAT
+    with the program replaced, which the user turns back into an update file by their own means and then
+    `finish`es), flash_a.bin (the emulator's flash from that DAT, side A) and report.json."""
+    from tools.ic705plain import ic9700 as F9
+    try:
+        dat = F9.parse(stock_dat)
+        if dat_program_check(result, F9.program_extract(dat.main)) is None:
+            raise HarnessError("the build is not from this DAT's program")
+        rest = F9.other_blocks(dat.main)
+        dat.main = F9.program_insert(dat.main, result.program)
+        mod_dat = F9.serialize(dat)
+        back = F9.parse(mod_dat)
+        problems = F9.check_plain(mod_dat)
+        same = F9.program_extract(back.main) == result.program and F9.other_blocks(back.main) == rest
+    except F9.DatFormatError as e:
+        raise HarnessError(f"the IC-9700 plain DAT: {e}") from None
+    if problems or not same:
+        raise HarnessError(f"the mod plain DAT does not read back as built: {problems}")
+    (out / "program.bin").write_bytes(result.program)
+    (out / "mod.plain.dat").write_bytes(mod_dat)
+    (out / "flash_a.bin").write_bytes(F9.main_flash_image(back))
+    rep = dict(result.report)
+    rep["stock_dat_sha256"] = hashlib.sha256(stock_dat).hexdigest()
+    rep["mod_dat_file"] = "mod.plain.dat"                          # a plain DAT (tools/ic705plain/ic9700.py)
+    rep["mod_dat_sha256"] = hashlib.sha256(mod_dat).hexdigest()
+    (out / "report.json").write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")
+    return rep
+
+
+def dat_program_check(result: BuildResult, stock_program: bytes) -> bytes | None:
+    """The stock program if the build was made from it (its SHA-256 is in the report), else None."""
+    return stock_program if hashlib.sha256(stock_program).hexdigest() == result.report["stock_program_sha256"] else None
+
+
 def write_outputs(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
-    """program.bin, flash_b.bin, part_a.img, mod.plain.dat (IC-705: a plain DAT, which the user turns
-    back into an update file by their own means and then `finish`es; mod.dat for the IC-7300) and
-    report.json in `out`."""
-    from .stock import Stock, is_ic7300
+    """The build's files in `out`, as the DAT's kind writes them (core/models.toml `dat`):
+    program.bin, the DAT with the mod, the emulator's flash image and report.json."""
+    from .stock import dat_model
     out.mkdir(parents=True, exist_ok=True)
-    if is_ic7300(stock_dat):
-        return _write_outputs_7300(result, stock_dat, out)
+    return DAT_WRITERS[dat_model(stock_dat).dat](result, stock_dat, out)
+
+
+def _write_outputs_ic705plain(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
+    """The IC-705's plain DAT (tools/ic705plain): program.bin, flash_b.bin (stock on side A, the mod on
+    side B), mod.plain.dat (which the user turns back into an update file by their own means and then
+    `finish`es), part_a.img and report.json."""
+    from .stock import Stock
     st = Stock(stock_dat)                                           # unpacked once, kept in work/cache
     (out / "program.bin").write_bytes(result.program)
     flash = B.flash_with_mod_on_b(st.flash(), result.program)
@@ -1624,3 +2137,9 @@ def write_outputs(result: BuildResult, stock_dat: bytes, out: Path) -> dict:
     rep["stamp"] = stamp.hex()
     (out / "report.json").write_text(json.dumps(rep, indent=2, ensure_ascii=False), encoding="utf-8")
     return rep
+
+
+# core/models.toml `dat` -> the function that writes a build's files for that kind of DAT (the kinds
+# themselves: stock.py DAT_KINDS). A radio's DAT tool is joined here and there, nowhere else.
+DAT_WRITERS = {"ic705plain": _write_outputs_ic705plain, "ic7300dat": _write_outputs_ic7300dat,
+               "ic9700plain": _write_outputs_ic9700plain}

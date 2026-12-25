@@ -49,7 +49,8 @@ long long geo_lat_e7, geo_lon_e7;
 volatile uint32_t geo_err;      /* 0 = ok, else -error of geotab_open/query */
 volatile uint32_t geo_point_src; /* 0 = settings, 1 = the SD file (CFG),
                                   * 2 = the GPS fix (D-4), 3 = the entry
-                                  * screen (manual; for this power-on) */
+                                  * screen (manual; for this power-on), 4 =
+                                  * typed into the radio (MY Position) */
 volatile uint32_t geo_requery;  /* entry screen: a new point was confirmed */
 long long geo_req_lat, geo_req_lon; /* ... this one (ui.c confirm_point writes
                                   * it, then sets geo_requery; the worker
@@ -66,6 +67,7 @@ static uint32_t attempt;
 static int started;                  /* worker thread requested */
 /* the GPS (D-4): one read per second (20 x 50 ms), the last fix used
  * for a query, and the last geo_point_src that was logged (geo.src). */
+static uint32_t my_n;               /* the same for the radio's MY Position */
 static uint32_t gps_n;              /* worker loop count (mod 20) */
 static int gps_have;                /* a fix has been used for a query */
 static long long gps_lat_e7, gps_lon_e7;
@@ -406,7 +408,9 @@ static int get_query_point(long long *lat_e7, long long *lon_e7)
         ok &= ic_setting_set("lon", t);
         ic_log_u32("geo.cfg_carried_over", ok ? (uint32_t)ic_settings_save() : 0u);
     }
-    geo_set_gps = ic_setting_int("gps");
+    /* a radio without the GPS functions (gps.read is optional): the point is the settings' or the
+     * entry screen's, and no "GPS--" is shown */
+    geo_set_gps = ic_has("gps.read") ? ic_setting_int("gps") : 0;
     geo_set_near_n = ic_setting_int("near_n");
     geo_set_open_key = ic_setting_int("open_key");
     geo_set_style = ic_setting_int("style");
@@ -585,7 +589,7 @@ static void worker(void *arg)
         if (opened && geo_set_gps == 1 && !geo_manual && (gps_n++ % 20u) == 0u) {
             struct ic_gps_fix f;
             int nofix_before = geo_gps_nofix;
-            if (ic_gps_fix(&f)) {
+            if (ic_gps_fix(&f) == 1) {
                 geo_gps_nofix = 0;
                 if (!gps_have ||
                     geo_dist_m(f.lat_e7, f.lon_e7, gps_lat_e7, gps_lon_e7) >= 100.0) {
@@ -606,6 +610,22 @@ static void worker(void *arg)
             }
             if (geo_gps_nofix != nofix_before)
                 geo_ui_update();
+        }
+        /* the position typed into the radio's own menu (IC-9700; -1 on a radio without one), where
+         * nobody chose a point here: in place of the build's, once a second as the GPS. With the GPS
+         * setting on, while there is no fix (a radio whose receiver is an extra may have none) */
+        if (opened && (geo_set_gps != 1 || geo_gps_nofix) && !geo_manual && (geo_point_src == 0u || geo_point_src == 4u)
+            && (my_n++ % 20u) == 0u) {
+            int32_t la, lo;
+            if (ic_my_position(&la, &lo) == 1 && (geo_point_src == 0u || la != geo_lat_e7 || lo != geo_lon_e7)) {
+                geo_lat_e7 = la;
+                geo_lon_e7 = lo;
+                geo_point_src = 4;
+                src_log();
+                tick_start = tick_n;
+                run_query(la, lo);
+                geo_ui_update();
+            }
         }
         /* A query that could not read the card (geo_err 1: the card is out)
          * is tried again once a second with the same point, as the open is.

@@ -251,7 +251,7 @@ void ft8_qso_poll(void)
         strcpy(entry.grid, call_req.grid);
         strcpy(entry.sent, his_rpt);
         ic_clock(&entry.start);
-        entry.dial_hz = ic_frequency_hz();
+        entry.dial_hz = ft8_tx_dial() ? ft8_tx_dial() : ic_frequency_hz();   /* ADIF FREQ: where we sent */
         entry.audio_hz = call_req.hz;
         entry.ft4 = (uint32_t)ft8_mode_ft4();
         my_parity = call_req.parity ^ 1u;
@@ -327,7 +327,7 @@ void ft8_qso_slot(const struct ft8_slot *s)
     uint32_t parity = s->parity;
     if (!IC_CFG_QSO) {
         if (IC_CFG_TX_TEST && parity == 1u)
-            ft8_tx_queue("IC705 TX TEST", 0);
+            ft8_tx_queue("CFW TX TEST", 0);
         return;
     }
     if (parity == my_parity || state == Q_OFF)  /* our own transmit slot, or idle */
@@ -368,7 +368,7 @@ void ft8_qso_slot(const struct ft8_slot *s)
             strcpy(entry.rcvd, tok[2]);          /* he answered with a report already */
         strcpy(entry.sent, his_rpt);
         ic_clock(&entry.start);
-        entry.dial_hz = ic_frequency_hz();
+        entry.dial_hz = ft8_tx_dial() ? ft8_tx_dial() : ic_frequency_hz();   /* ADIF FREQ: where we sent */
         entry.audio_hz = s->d[best].hz;
         entry.ft4 = s->ft4;
         go(Q_REPORT);

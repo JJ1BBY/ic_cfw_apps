@@ -31,6 +31,7 @@ const uint32_t *ft8_flag_palette(void);
 struct ft8_freq { uint32_t hz; uint8_t ft4; char name[11]; };
 #define FT8_FREQ_MAX 48
 #define FT8_FREQ_NEAR 500u                 /* Hz: the dial counts as on an entry this close to it */
+#define FT8_FREQ_KHZ_MAX 4294966u          /* the most a line may say: kHz * 1000 + 999 Hz fits 32 bits (1200 MHz band too) */
 #define FT8_FREQ_LINE_MAX 128u             /* bytes: a longer line of the file is left out */
 uint32_t ft8_freq_parse(const char *text, uint32_t len, struct ft8_freq *out, uint32_t max);
 int ft8_freq_find(const struct ft8_freq *t, uint32_t n, uint32_t hz);
@@ -55,8 +56,12 @@ void ft8_tx_heard(const struct ft8_slot *s);   /* worker: each decoded slot */
 void ft8_tx_set_mode(int ft4);
 void ft8_tx_tick(void);
 int ft8_tx_active(void);
+int ft8_tx_on_air(void);
+uint32_t ft8_tx_dial(void);              /* the dial frequency of the last transmission (split: not the one heard); 0 none */
 int ft8_tx_enabled(void);
 const char *ft8_tx_text(void);
+int ft8_tx_inhibited(void);              /* the radio refused the last one: it may not transmit now */
+const char *ft8_tx_why(void);            /* why the last one was not sent, for the panel; "" none */
 void ft8_tx_cancel(void);
 void ft8_tx_release(void);
 void ft8_evlog_start(void);                /* evlog.c: FT8EVT.TXT on the SD card */

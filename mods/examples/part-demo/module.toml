@@ -1,5 +1,5 @@
 [module]
-models = ["ic705", "ic7300"]   # one file for both
+models = ["ic705", "ic7300", "ic9700"]   # one file for all
 id = "org.ic705cleanroom.partdemo"
 name = "部品の読み込み（見本）"
 short = "PARTDEMO"

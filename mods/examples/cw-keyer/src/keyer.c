@@ -1,51 +1,50 @@
 /* Example: text sent by the radio's own CW keyer through the SDK's transmit request (MIT).
  * Built with the setting send = true only, choosing
- * CW KEYER in the launcher sends the setting text. With send = false (the default)
- * ic_tx_request is never called. Tests write cwk_text, cwk_max and cwk_req (1 = send cwk_text
- * once, 2 = end it, 3 = tune to cwk_hz) and read the results below. Everything runs in
- * "ui.tick". */
+ * CW KEYER in the launcher sends the setting text, once. With send = false (the default)
+ * ic_tx_request is never called. The log has the keyer's speed and break-in, the answer
+ * (a handle, or why it was refused) and how the sending ended.
+ * Copy this too: before it asks to transmit, a module looks at where that would go out. In a split, a
+ * duplex or a satellite mode it need not be the frequency heard. Not known (0), or in another band: not sent.
+ * And this: nothing here is for a test. What the tests need more (another text, a stop, a time limit) they
+ * ask from a module of their own, on the tests' side. */
 #include <stdint.h>
 #include "ic705.h"
+#include "ic705_band.h"
 
-volatile uint32_t cwk_req;          /* 1 = send cwk_text, 2 = ic_tx_end, 3 = ic_radio_tune(cwk_hz) */
-char cwk_text[IC_TX_TEXT_MAX + 1] = IC_CFG_TEXT;
-uint32_t cwk_max = IC_TX_CW_MAX_MS; /* the request's max_ms */
-uint32_t cwk_hz;
-int32_t cwk_ret = -100;             /* the last ic_tx_request's answer (-100 = none yet) */
-int32_t cwk_state, cwk_tune = 1;    /* ic_tx_state_of(the last handle); the last ic_radio_tune */
-uint32_t cwk_sends, cwk_busy, cwk_busy_seen, cwk_wpm;
-int32_t cwk_breakin, cwk_tx;
+static uint32_t asked;              /* chosen in the launcher: sent at the next ui.tick */
+static int handle;                  /* the request being sent, 0 = none */
+
+static int tx_elsewhere(void)
+{
+    const uint32_t t = ic_tx_frequency_hz();
+    return !t || ic_band(t) != ic_band(ic_frequency_hz());
+}
 
 void on_launch(void)
 {
     ic_log("cwk.launched");
-    cwk_req = 1;
+    asked = 1;
 }
 
 void on_tick(void)
 {
-    uint32_t req = cwk_req;
-    if (req) {
-        cwk_req = 0;
-        if (req == 2) {
-            ic_tx_end(cwk_ret);
-            ic_log("cwk.stop");
-        } else if (req == 3) {
-            cwk_tune = ic_radio_tune(cwk_hz);
-        } else if (IC_CFG_SEND) {
-            struct ic_tx_req r = { IC_TX_CW, 0, 0, cwk_max, 0, cwk_text };
-            cwk_ret = ic_tx_request(&r);
-            cwk_sends++;
-            ic_log_u32("cwk.sent", (uint32_t)cwk_ret);
+    if (!IC_CFG_SEND)
+        return;
+    if (asked) {
+        asked = 0;
+        ic_log_u32("cwk.wpm", ic_cw_wpm());
+        ic_log_u32("cwk.breakin", (uint32_t)ic_cw_breakin());
+        const struct ic_tx_req r = { IC_TX_CW, 0, 0, IC_TX_CW_MAX_MS, 0, IC_CFG_TEXT };
+        const int h = tx_elsewhere() ? IC_TX_E_INHIBIT : ic_tx_request(&r);
+        ic_log_u32("cwk.sent", (uint32_t)h);
+        if (h > 0)
+            handle = h;
+    }
+    if (handle) {
+        const int st = ic_tx_state_of(handle);
+        if (st != IC_TX_WAITING && st != IC_TX_ON) {
+            ic_log_u32("cwk.end", (uint32_t)st);
+            handle = 0;
         }
     }
-    cwk_state = ic_tx_state_of(cwk_ret);
-    uint32_t b = (uint32_t)ic_cw_busy();
-    if (b != cwk_busy)
-        ic_log_u32("cwk.busy", b);
-    cwk_busy = b;
-    cwk_busy_seen |= b;
-    cwk_wpm = ic_cw_wpm();
-    cwk_breakin = ic_cw_breakin();
-    cwk_tx = ic_tx_state();
 }

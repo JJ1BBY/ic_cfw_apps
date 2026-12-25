@@ -9,6 +9,7 @@ import io
 import shutil
 import struct
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -158,6 +159,25 @@ class SideSwitchProfileTests(unittest.TestCase):
         p.program = bytes(prog)
         with self.assertRaises(H.HarnessError):
             H.core_defines(p)
+
+
+    def test_ic9700(self):
+        """The IC-9700: the IC-7300's form at P1_5."""
+        p = H.Profile.load(H.PROFILES / "9700-1.50.toml")
+        d = " ".join(H.core_defines(p))
+        for want in ("-DIC_SS_POWER_AT=0xfcfe3204u", "-DIC_SS_POWER_BIT=5u", "-DIC_SS_MS_AT=0x20410834u",
+                     "-DIC_SS_SIDE_FLAG=0x204107f1u", "-DIC_SS_WRITE_MARKER=0x2005ba4cu",
+                     "-DIC_SS_MARKER_AT=0x18004f00u", "-DIC_SS_DONE_FLAG=0x2041065fu", "-DIC_SS_REARM_MS=1000u"):
+            self.assertIn(want, d)
+        self.assertNotIn("-DIC_SS_MARKER=", d)
+        self.assertEqual(p.data["side_switch"]["ms_counter"], p.data["radio"]["ms_counter"])
+
+    def test_version_text_that_is_not_there(self):
+        """[version_display] without the texts in the resident part (core/src/side_switch.c, built with
+        [side_switch]) stops the build: it was left out without a word (2026-12-25)."""
+        p = H.Profile.load(H.PROFILES / "9700-1.50.toml")
+        with self.assertRaisesRegex(H.HarnessError, "ic__cfw_boot, ic__cfw_info"):
+            H.version_display_patch(p, b"", bytearray(), 0, {})
 
 
 class ManifestTests(unittest.TestCase):
@@ -325,6 +345,310 @@ class ModelTests(unittest.TestCase):
             self.assertFalse(H._HIGH_REG.search(ops), ops)
 
 
+class ModelTableTests(unittest.TestCase):
+    """A radio is a row of core/models.toml: the tools take a
+    radio's differences from its row, and a row's item that is missing or wrong stops them."""
+
+    def test_rows(self):
+        ms = H.models()
+        self.assertEqual({k: m.bit for k, m in ms.items()}, {"ic705": 1, "ic7300": 2, "ic9700": 4})
+        self.assertEqual((ms["ic705"].icm, ms["ic7300"].icm), ([4, 3], [4]))
+        self.assertEqual((ms["ic705"].dat, ms["ic7300"].dat), ("ic705plain", "ic7300dat"))
+        self.assertEqual(ms["ic9700"].dat, "ic9700plain")
+        from tools.ic705mod import split as S
+        self.assertEqual(S.MODEL_BITS, {k: m.bit for k, m in ms.items()})
+
+    def test_a_radio_not_analysed_stops_what_needs_its_values(self):
+        """A row that leaves out what is not known yet: whatever needs it stops, never a default."""
+        import copy
+        new = copy.deepcopy(H.get_model("ic9700"))
+        for item in ("fpu", "missing", "dat", "screen", "rx_ranges", "net"):
+            new.data.pop(item)
+            with self.assertRaisesRegex(H.HarnessError, rf"\[ic9700\]: {item} is not set"):
+                new.need(item)
+        for f in (lambda: new.fpu, lambda: new.missing, lambda: H.check_screen(new),
+                  lambda: H.check_model([H.Module.load(EXAMPLES / "tick-counter")], new)):
+            with self.assertRaisesRegex(H.HarnessError, "is not set"):
+                f()
+        H.check_models({"ic9700": new.data})                       # such a row itself is allowed
+
+    def test_no_code_in_a_heap_that_cannot_hold_it(self):
+        """Libraries and parts run in heap_a, or, where it cannot be executed (the IC-9700's SDRAM), in the
+        block the profile's [code_heap] borrows: without one they are refused."""
+        from unittest import mock
+        ic9700, ic705 = H.get_model("ic9700"), H.get_model("ic705")
+        prof = H.Profile.load(H.PROFILES / "9700-1.50.toml")
+        H.target(prof)
+        for k, v in (("bytes", 49152 + 64), ("bytes", 1000), ("reserve", 1000)):
+            wrong = H.Profile(prof.id, {**prof.data, "code_heap": {**prof.data["code_heap"], k: v}})
+            with self.assertRaisesRegex(H.HarnessError, r"\[code_heap\]: bytes .* reserve at least 131072"):
+                H.target(wrong)
+        without = [p for p in H.all_profiles() if "code_heap" not in p.data]
+        self.assertFalse(ic9700.data["heap_code"])
+        lib = H.Module.load(module_dir(BASE + '[depends]\nlibraries = ["afsk"]\n'))
+        part = H.Module.load(module_dir(BASE + '[[part]]\nfile = "P"\nexports = ["f"]\n'))
+        for m, what in ((lib, "a library"), (part, "parts")):
+            H.check_model([m], ic705)
+            H.check_model([m], ic9700)
+            with mock.patch.object(H, "all_profiles", lambda: without), \
+                    self.assertRaisesRegex(H.HarnessError, f"{what}.* cannot hold code on the IC-9700"):
+                H.check_model([m], ic9700)
+        H.check_model([H.Module.load(EXAMPLES / "tick-counter")], ic9700)
+
+    def test_bad_rows_refused(self):
+        import copy
+        import tomllib
+        good = tomllib.loads(H.MODELS_FILE.read_text(encoding="utf-8"))
+        H.check_models(good)
+
+        def bad(change, text):
+            d = copy.deepcopy(good)
+            change(d)
+            with self.assertRaisesRegex(H.HarnessError, text):
+                H.check_models(d, "models.toml")
+        bad(lambda d: d["ic9700"].pop("bit"), r"\[ic9700\] lacks bit")
+        bad(lambda d: d["ic705"].pop("icm"), r"\[ic705\] lacks icm")
+        bad(lambda d: d["ic9700"].update(bit=2), "bit 2 is the ic7300's already")
+        bad(lambda d: d["ic9700"].update(bit=3), "one bit")
+        bad(lambda d: d["ic9700"].update(icm=[5]), "module file formats")
+        bad(lambda d: d["ic9700"].update(profiles="7300-"), "would take the same profile")
+        bad(lambda d: d["ic9700"].update(profiles="9700"), "must be the start of its profiles' ids")
+        bad(lambda d: d["ic9700"].update(fpu=["neon"]), "floating-point builds")
+        bad(lambda d: d["ic9700"].update(screen=[480]), r"screen must be \[width, height\]")
+        bad(lambda d: d["ic7300"].update(fw_heep_cap=1), r"\[ic7300\] has fw_heep_cap, which is not known")
+        bad(lambda d: d["ic7300"]["missing"].update(wlan={"reason": "x", "hooks": []}), "'wlan' is not a permission")
+        bad(lambda d: d["ic7300"]["missing"]["net"].pop("hooks"), "missing net lacks hooks")
+        bad(lambda d: d.clear(), "no model")
+
+    def test_one_screen_for_a_module_file(self):
+        """ic705.h IC_SCREEN_W / _H is the screen of every radio the SDK is built for."""
+        import copy
+        self.assertEqual(H.sdk_screen(), (480, 272))
+        for mid in ("ic705", "ic7300"):
+            self.assertEqual(H.get_model(mid).screen, H.sdk_screen())
+            H.check_screen(H.get_model(mid))
+        other = copy.copy(H.get_model("ic7300"))
+        other.data = {**other.data, "screen": [800, 480]}
+        with self.assertRaisesRegex(H.HarnessError, "the IC-7300's screen is 800 x 480 .*the SDK's 480 x 272"):
+            H.check_screen(other)
+        H.check_screen(H.get_model("ic9700"))
+
+    def test_dat_kinds(self):
+        """A DAT is some radio's by what it holds; a file that is no known radio's is refused."""
+        from tools.ic705mod import stock
+        self.assertEqual(set(stock.DAT_KINDS), set(H.DAT_WRITERS))
+        for m in H.models().values():
+            if "dat" in m.data:
+                self.assertIn(m.dat, stock.DAT_KINDS)
+        for junk in (b"", b"hello", bytes(0x1000)):
+            with self.assertRaisesRegex(H.HarnessError, r"not the firmware DAT of a radio the harness knows "
+                                                        r"\(known: IC-705, IC-7300, IC-9700\)"):
+                stock.program_of(junk)
+            with self.assertRaisesRegex(H.HarnessError, "not the firmware DAT"):
+                H.write_outputs(None, junk, Path(tempfile.mkdtemp()))
+
+    def test_module_format_from_the_row(self):
+        from tools.ic705mod import split as S
+        p705, p7300 = (H.Profile.load(H.PROFILES / f) for f in ("705-1.40-J.toml", "7300-1.43.toml"))
+        self.assertEqual((S.module_format(p705, None, True), S.module_format(p705, 3, True)), (4, 3))
+        self.assertEqual(S.module_format(p7300, None, True), 4)
+        with self.assertRaisesRegex(H.HarnessError, "--icm 3: the 7300-1.43 resident part reads format 4 only"):
+            S.module_format(p7300, 3, True)
+        with self.assertRaisesRegex(H.HarnessError, "--icm 5: the 705-1.40-J resident part reads format 3 or 4 only"):
+            S.module_format(p705, 5, True)
+
+
+class ProfileCheckTests(unittest.TestCase):
+    """A profile's item that is missing, unknown or wrong stops the load with its name
+    (H.check_profile)."""
+
+    def setUp(self):
+        import tomllib
+        self.good = {f.name: tomllib.loads(f.read_text(encoding="utf-8")) for f in sorted(H.PROFILES.glob("*.toml"))}
+
+    def bad(self, name, change, text):
+        import copy
+        d = copy.deepcopy(self.good[name])
+        change(d)
+        with self.assertRaisesRegex(H.HarnessError, text):
+            H.check_profile(d, name)
+
+    def test_the_profiles_pass(self):
+        self.assertGreaterEqual(len(self.good), 2)
+        for name, d in self.good.items():
+            H.check_profile(d, name)
+        self.assertEqual({p.id for p in H.all_profiles()}, {d["firmware"]["id"] for d in self.good.values()})
+
+    def test_every_item_a_section_must_have(self):
+        """Each must-have item of each section, taken out of each profile that has the section."""
+        n = 0
+        for name, d in self.good.items():
+            for sec, (must, _) in H.PROFILE_SECTIONS.items():
+                if sec not in d:
+                    continue
+                if sec == "net" and "kind" in d[sec]:            # the wired LAN's own items (without kind: the WLAN's)
+                    must = [k for k in H.NET_LAN_ITEMS[0] if k != "kind"]
+                for k in must:
+                    self.bad(name, lambda x, sec=sec, k=k: x[sec].pop(k), rf"\[{sec}\] lacks {k}")
+                    n += 1
+            for s in d["sites"]:
+                for k in H.SITE_ITEMS[0]:
+                    self.bad(name, lambda x, s=s, k=k: x["sites"][s].pop(k), rf"\[sites.{s}\] lacks {k}")
+                    n += 1
+            for h in d["hooks"]:
+                for k in H.HOOK_ITEMS[0]:
+                    self.bad(name, lambda x, h=h, k=k: x["hooks"][h].pop(k), rf'\[hooks."{h}"\] lacks {k}')
+                    n += 1
+        self.assertGreater(n, 300)
+
+    def test_sections_that_must_be_there(self):
+        for name in self.good:
+            for sec in H.PROFILE_ALWAYS:
+                self.bad(name, lambda x, sec=sec: x.pop(sec), rf"no \[{sec}\]")
+            self.bad(name, lambda x: x["hooks"].pop("ui.tick"), "ui.tick")
+
+    def test_unknown_names_refused(self):
+        name = "7300-1.43.toml"
+        self.bad(name, lambda x: x["voice_tx"].update(sned=1), r"\[voice_tx\] has sned, which is not known")
+        self.bad(name, lambda x: x.update(voice_txx={}), r"\[voice_txx\] is not a section the harness knows")
+        self.bad(name, lambda x: x["sites"]["touch"].update(orignal=1), r"\[sites.touch\] has orignal")
+        self.bad(name, lambda x: x["hooks"]["key.event"].update(only_nonzer=True), "has only_nonzer")
+        self.bad(name, lambda x: x["hooks"]["key.event"].update(kind="after_reslt"), "kind 'after_reslt' is not one of")
+        self.bad(name, lambda x: x["hooks"]["key.event"].update(site="keyscn"), "names the site 'keyscn'")
+        self.bad(name, lambda x: x["hooks"]["key.event"].update(permissions=["ui.inptu"]), "unknown permissions")
+        self.bad(name, lambda x: x["sites"]["touch"].update(context="thread"), "context 'thread' must be one of")
+        self.bad(name, lambda x: x["sdk"].update(lacks=["wlan"]), r"\[sdk\] lacks: unknown permissions")
+        self.bad(name, lambda x: x["touch_targets"][0].pop("when_at"), r"\[\[touch_targets\]\] 1 lacks when_at")
+
+    def test_items_that_come_together(self):
+        self.bad("7300-1.43.toml", lambda x: x["hooks"]["touch.event"].pop("after_call"), "kind after_r0_r1 needs after_call")
+        self.bad("7300-1.43.toml", lambda x: x["hooks"]["display.flip"].pop("buffer"), "kind before_buffer needs buffer")
+        self.bad("7300-1.43.toml", lambda x: x["radio"].pop("power_off"), "power, power_off come together")
+        self.bad("7300-1.43.toml", lambda x: x["text"].pop("vg_clear"), "one of the two")
+        self.bad("705-1.40-J.toml", lambda x: x["text"].pop("layers"), "bind, clear, context, layers, layer, heights_at, surfaces_at come together; it lacks layers")
+        self.bad("705-1.40-J.toml", lambda x: x["text"].update(vg_clear=1), "one of the two")
+        self.bad("705-1.40-J.toml", lambda x: x["launcher"].pop("popup"), "come together; it lacks popup")
+        self.bad("9700-1.50.toml", lambda x: x["launcher"].pop("popup"), "come together; it lacks popup")
+        self.bad("9700-1.50.toml", lambda x: x["gps"].pop("select"), r"\[gps\]: valid, select come together; it lacks select")
+        self.bad("9700-1.50.toml", lambda x: x["gps"].update(valid=0x204114CF), r"\[gps\] valid must be \[address, mask")
+        self.bad("9700-1.50.toml", lambda x: x["launcher"].update(popup=True), "popup is an address, or false")
+        self.bad("705-1.40-J.toml", lambda x: x["borrow"]["picture"].pop("size"), r"\[borrow.picture\] lacks size")
+        self.bad("705-1.40-J.toml", lambda x: x["update_guard"].update(site="nowhere"), "update_guard")
+
+    def test_transmitting_needs_the_radios_own_judgement(self):
+        """[voice_tx] builds the transmit requests: never without the stock "may transmit" judgement,
+        the transmit state and the time-out's counter (the owner's rules for transmitting)."""
+        with_tx = [n for n, d in self.good.items() if "voice_tx" in d]
+        self.assertGreaterEqual(len(with_tx), 2)                # the IC-705 and the IC-7300
+        for name in with_tx:
+            self.bad(name, lambda x: x["radio"].pop("tx_check"), r"\[voice_tx\] \(transmitting\) needs \[radio\] tx_check")
+            self.bad(name, lambda x: x["radio"].pop("tx_state"), r"needs \[radio\] tx_state")
+        self.bad("7300-1.43.toml", lambda x: (x["radio"].pop("ms_counter"), x.pop("side_switch")), "needs .*ms_counter")
+        import copy
+        d = copy.deepcopy(self.good["7300-1.43.toml"])          # a radio without transmitting joined: nothing asked
+        for k in ("tx_check", "tx_state"):
+            d["radio"].pop(k)
+        d.pop("voice_tx")
+        H.check_profile(d, "x")
+
+    def test_values_checked(self):
+        name = "705-1.40-J.toml"
+        self.bad(name, lambda x: x["firmware"].update(id="IC-705"), "must be <model>-<version>")
+        self.bad(name, lambda x: x["firmware"].update(program_sha256="1234"), "64 hex digits")
+        self.bad(name, lambda x: x["memory"].update(code_end=x["memory"]["code_start"]), "does not hold")
+        self.bad(name, lambda x: x["memory"].update(heap_a=[1]), r"heap_a must be \[start, end\]")
+
+    def test_a_file_is_checked_when_loaded(self):
+        d = Path(tempfile.mkdtemp())
+        text = (H.PROFILES / "7300-1.43.toml").read_text(encoding="utf-8")
+        f = d / "x.toml"
+        f.write_text(text.replace("rescan_busy = ", "rescan_bussy = "), encoding="utf-8")
+        with self.assertRaisesRegex(H.HarnessError, r"x.toml \[voice_tx\] lacks rescan_busy"):
+            H.Profile.load(f)
+        f.write_text(text + "\n[[[", encoding="utf-8")
+        with self.assertRaisesRegex(H.HarnessError, "x.toml: cannot be read as a profile"):
+            H.Profile.load(f)
+        with self.assertRaisesRegex(H.HarnessError, "cannot be read as a profile"):
+            H.Profile.load(d / "none.toml")
+
+
+@unittest.skipUnless(PROGRAM.exists() and shutil.which(B.GCC), "needs work/705J140/program.bin and arm-none-eabi-gcc")
+class EarlyCopyTests(unittest.TestCase):
+    """[memory] run and [sites.early]: the resident part carried past
+    code_end in the image and copied to where it runs before the program sets its variables up.
+    Tried on the IC-705's program with a profile that asks for it (the IC-9700 is built this way)."""
+    RUN = [0x20700000, 0x20719C00]                 # any RAM above the image: only the copy is run here
+
+    def profile(self, **mem):
+        import copy
+        prof = copy.deepcopy(H.Profile.load(H.PROFILES / "705-1.40-J.toml"))
+        program = PROGRAM.read_bytes()
+        prof.program = program                     # as detect_profile gives it
+        at = next(a for a in range(0x20005060, 0x200050E0, 4)
+                  if B.bl_target(struct.unpack_from("<I", program, a - 0x20005000)[0], a))
+        prof.data["memory"].update({"code_end": 0x20370000, "run": self.RUN, **mem})      # too little room for it
+        prof.data["sites"]["early"] = {"at": at, "context": "task",
+                                       "original": B.bl_target(struct.unpack_from("<I", program, at - 0x20005000)[0], at)}
+        return prof, program
+
+    def build(self, prof, program, mod="tick-counter"):
+        from unittest import mock
+        from tools.ic705mod import split as S
+        with mock.patch.object(H, "detect_profile", lambda _: prof):
+            return S.build_split(program, [EXAMPLES / mod], {}, Path(tempfile.mkdtemp()), sd=True)
+
+    def test_image(self):
+        """What the image holds and which calls reach it. The copy itself is not run here."""
+        prof, program = self.profile()
+        H.check_profile(prof.data, "x")
+        res = self.build(prof, program)
+        e, mem, site = res.report["early_copy"], prof.data["memory"], prof.data["sites"]["early"]
+        word = lambda a: struct.unpack_from("<I", res.program, a - 0x20005000)[0]
+        src, to = int(e["from"], 16), int(e["to"], 16)
+        self.assertEqual((to, src % 32, e["bytes"] % 8), (self.RUN[0], 0, 0))
+        self.assertEqual(0x20005000 + len(res.program), src + e["bytes"])             # nothing after the copied bytes
+        self.assertGreater(src + e["bytes"], mem["code_end"])                         # it does not fit below code_end
+        # the stock call at the site now enters the copy routine, which holds where to go on, and the
+        # addresses it copies from, to and up to, among its words
+        self.assertEqual(B.bl_target(word(site["at"]), site["at"]), mem["code_start"])
+        words = {word(a) for a in range(mem["code_start"], src, 4)}
+        self.assertLessEqual({src, to, to + e["bytes"], site["original"]}, words)
+        # the hooks' calls go to where the resident part runs, not to its copy in the image
+        for s in (x for x in res.report["sites"] if x != "early"):
+            at = prof.sites[s]["at"]
+            t = B.bl_target(word(at), at)
+            self.assertTrue(self.RUN[0] <= t < self.RUN[1], s)
+        base = int(res.report["split"]["module_base"], 16)
+        self.assertEqual(base + res.report["split"]["module_area"], self.RUN[1])
+        self.assertGreaterEqual(base, to + res.report["split"]["resident_bytes"])
+        # the program between is the stock one but for the sites
+        same = sum(a != b for a, b in zip(program, res.program))
+        self.assertLess(same, 200)
+
+    def test_refused(self):
+        prof, program = self.profile()
+        for change, text in ((lambda d: d["sites"].pop("early"), "come together"),
+                             (lambda d: d["memory"].pop("run"), "come together"),
+                             (lambda d: d["memory"].update(run=[0x20360000, 0x20380000]), "above code_end"),
+                             (lambda d: d["memory"].update(run=[0x20700010, 0x20710000]), "multiples of 0x100"),
+                             (lambda d: d["hooks"]["ui.tick"].update(site="early"), "not a hook's")):
+            import copy
+            d = copy.deepcopy(prof.data)
+            change(d)
+            with self.assertRaisesRegex(H.HarnessError, text):
+                H.check_profile(d, "x")
+        prof.data["sites"]["early"]["original"] += 4
+        with self.assertRaisesRegex(H.HarnessError, "site early .* is not the expected BL"):
+            self.build(prof, program)
+        small, program = self.profile(run=[0x20700000, 0x20704000])
+        with self.assertRaises(H.HarnessError):                                        # the linker: the area is too small
+            self.build(small, program)
+        from unittest import mock
+        with mock.patch.object(H, "detect_profile", lambda _: small), \
+                self.assertRaisesRegex(H.HarnessError, "needs the split build"):
+            H.build(program, [EXAMPLES / "tick-counter"], {}, Path(tempfile.mkdtemp()))
+
+
 @unittest.skipUnless(PROGRAM.exists() and shutil.which(B.GCC), "needs work/705J140/program.bin and arm-none-eabi-gcc")
 class FpuBuildTests(unittest.TestCase):
     """--fpu vfpv3-d16: the build is checked by disassembly."""
@@ -480,7 +804,10 @@ class BuildTests(unittest.TestCase):
         name = (out / "MODS" / "LIST.TXT").read_text().strip()
         icm = (out / "MODS" / name).read_bytes()
         magic, fmt, bits, _, nimp, nrel, link, image, bss, hooks_off, nhooks = struct.unpack_from("<4sI9I", icm)
-        self.assertEqual((magic, fmt, bits), (b"ICMD", 4, S.MODEL_BITS["ic705"]))
+        text = (EXAMPLES / "rx-level" / "module.toml").read_text(encoding="utf-8")
+        models = tomllib.loads(text)["module"].get("models", ["ic705"])       # the radios the sample names
+        self.assertIn("ic705", models)
+        self.assertEqual((magic, fmt, bits), (b"ICMD", 4, sum(S.MODEL_BITS[x] for x in models)))
         self.assertEqual(link, int(sp["module_base"], 16))
         self.assertEqual(hooks_off, S.HEAD4 + image)
         self.assertEqual(len(icm), S.HEAD4 + image + 8 * nhooks + 8 * nimp + 4 * nrel)
@@ -488,6 +815,15 @@ class BuildTests(unittest.TestCase):
         hook, fn = struct.unpack_from("<II", icm, hooks_off)
         self.assertEqual(hook, S.abi_hooks()["audio.rx"])
         self.assertEqual(fn & ~1, res.symbols["m_org_ic705cleanroom_rx_level__on_audio"])
+        # no `models` in the module.toml: for the radio it is built for only
+        d = Path(tempfile.mkdtemp()) / "rx-level"
+        shutil.copytree(EXAMPLES / "rx-level", d)
+        (d / "module.toml").write_text("".join(x for x in text.splitlines(True) if not x.startswith("models")), encoding="utf-8")
+        self.assertNotIn("models", tomllib.loads((d / "module.toml").read_text(encoding="utf-8"))["module"])
+        out = Path(tempfile.mkdtemp())
+        S.build_split(PROGRAM.read_bytes(), d, None, out, sd=True)
+        icm = (out / "MODS" / (out / "MODS" / "LIST.TXT").read_text().strip()).read_bytes()
+        self.assertEqual(struct.unpack_from("<4s2I", icm), (b"ICMD", 4, S.MODEL_BITS["ic705"]))
 
     def test_optional_entries_in_a_format4_file(self):
         """One module file for the IC-705 and the IC-7300 with [permissions] optional: its hook and
@@ -529,6 +865,32 @@ class BuildTests(unittest.TestCase):
         with self.assertRaises(H.HarnessError):               # the second module cannot be built
             S.build_split(prog, [EXAMPLES / "rx-level", Path(tempfile.mkdtemp())], None, out, sd=True)
         self.assertFalse((out / "MODS" / "LIST.TXT").exists())
+
+    def test_parts_are_tied_to_the_build_of_their_module(self):
+        """The word 0x0C of a module and its parts: the same for the same sources, another for a module built apart
+        (its functions elsewhere), so the loader refuses to mix them; never 0."""
+        from tools.ic705mod import split as S
+        prog = PROGRAM.read_bytes()
+
+        def marks(d):
+            out = Path(tempfile.mkdtemp())
+            S.build_split(prog, [d], None, out, sd=True)
+            return {n: struct.unpack_from("<I", (out / "MODS" / n).read_bytes(), 12)[0]
+                    for n in ("PARTDEMO.ICM", "PDEMOA.ICP", "PDEMOB.ICP")}
+        first = marks(EXAMPLES / "part-demo")
+        self.assertEqual(len(set(first.values())), 1, first)
+        self.assertNotIn(0, first.values())
+        d = Path(tempfile.mkdtemp()) / "part-demo"            # the same sources in another folder: the same files
+        shutil.copytree(EXAMPLES / "part-demo", d)
+        self.assertEqual(marks(d), first)
+        c = d / "src" / "main.c"                              # one variable more (used: else the linker drops it)
+        text = c.read_text(encoding="utf-8")
+        self.assertEqual((text.count("volatile uint32_t demo_counter = 5;"), text.count("    if (!started) {")), (1, 1))
+        c.write_text(text.replace("volatile uint32_t demo_counter = 5;", "volatile uint32_t pd_more = 7, demo_counter = 5;")
+                     .replace("    if (!started) {", "    pd_more++;\n    if (!started) {"), encoding="utf-8")
+        other = marks(d)
+        self.assertEqual(len(set(other.values())), 1, other)
+        self.assertNotEqual(set(other.values()), set(first.values()))
 
     def test_verify_checks_the_program_and_the_module_files_themselves(self):
         """verify: the mod program differs from the stock one only at the hook
@@ -733,6 +1095,9 @@ class BuildTests(unittest.TestCase):
         res = H.build(PROGRAM.read_bytes(), [EXAMPLES / "cw-keyer"], {"org.ic705cleanroom.cw-keyer": {"send": True}},
                       Path(tempfile.mkdtemp()))
         self.assertIn("ic_tx_request", res.symbols)            # SDK 0.2: the keyer through the request
+        # nothing in it is for a test, and it changes no frequency (the transmit rules, R8)
+        self.assertEqual([x for x in res.symbols if x.startswith("cwk_")], [])
+        self.assertNotIn("ic_radio_tune", res.symbols)
 
     def test_sd_functions_need_sd_permission(self):
         d = module_dir(BASE + '[hooks]\n"ui.tick" = "f"\n', 'void f(void) { ic_file_close(1); }\n')

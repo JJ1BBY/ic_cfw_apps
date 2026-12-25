@@ -33,7 +33,7 @@ SLOT_ALIGN = 256                     # the module starts at the next multiple af
 # ---- module files of format 4: one file for every model ---------------
 
 ABI_DIR = H.SDK / "abi"
-MODEL_BITS = {"ic705": 1, "ic7300": 2, "ic9700": 4}     # the header's word 0x08
+MODEL_BITS = {k: m.bit for k, m in H.models().items()}  # the header's word 0x08 (core/models.toml `bit`)
 
 
 def _numbered(name: str) -> dict[str, tuple[int, str]]:
@@ -227,6 +227,7 @@ def build_resident(profile: H.Profile, obj_dir: Path, loader: bool = False, icm:
 def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[int, int], icm: int = 3,
                    parts: bool = False):
     mem = profile.data["memory"]
+    run = H.run_area(profile)
     slots_c, names, hooks = _slot_source(profile, loader)
     icm4 = []
     if loader and icm == 4:
@@ -270,7 +271,7 @@ def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[i
         far = ""
         bss = "  .bss  : { *(.bss*) . = ALIGN(4); __resident_end = .; } > gap"
     ld.write_text(f"""
-MEMORY {{ gap (rwx) : ORIGIN = {mem['code_start']:#x}, LENGTH = {mem['code_end'] - mem['code_start']:#x}{far} }}
+MEMORY {{ gap (rwx) : ORIGIN = {run[0]:#x}, LENGTH = {run[1] - run[0]:#x}{far} }}
 SECTIONS {{
   .text : {{ KEEP(*(.text.ic_sites)) KEEP(*(.text.ic_*)) *(.text*) *(.rodata*) }} > gap
   .data : {{ KEEP(*(.data.ic__hook_slots)) KEEP(*(.data.ic__rtos)) *(.data*) }} > gap
@@ -285,7 +286,7 @@ SECTIONS {{
             "-Wl,--undefined=ic__hook_slots", *[f"-Wl,--undefined={v}" for v in H.VERSION_SYMS if "version_display" in profile.data],
             f"-Wl,-Map={obj_dir / 'resident.map'}", "-o", str(elf),
             *H.core_defines(profile),
-            *([f"-DIC_LOADER=1", f"-DIC_LOADER_NHOOKS={len(hooks)}u", f"-DIC_LOADER_END={mem['code_end']:#x}u",
+            *([f"-DIC_LOADER=1", f"-DIC_LOADER_NHOOKS={len(hooks)}u", f"-DIC_LOADER_END={run[1]:#x}u",
                f"-DIC_LOADER_PROFILE0={profile_id_words(profile)[0]:#x}u",
                f"-DIC_LOADER_PROFILE1={profile_id_words(profile)[1]:#x}u",
                *icm4] if loader else []),
@@ -444,6 +445,36 @@ def module_parts(m: H.Module) -> list[dict]:
     return pts
 
 
+def _part_sources(m: H.Module, pt: dict) -> tuple[list[Path], list[str]]:
+    """A part's sources and include flags: module-relative files, or its own third-party code
+    (ft8_lib in the part MJFT4 only, not in the module): sources under
+    third_party/ (globs, repository-relative) and [[part]] include (directories under third_party/)."""
+    f = str(pt.get("file", "")).upper()
+    srcs: list[Path] = []
+    incs: list[str] = []
+    for src in pt["sources"]:
+        if str(src).startswith(H.THIRD_PARTY + "/") and ".." not in str(src):
+            found = sorted(H.ROOT.glob(str(src)))
+            if not found:
+                raise H.HarnessError(f"{m.id}: part {f}: source {src!r} matches nothing")
+            srcs += found
+        else:
+            srcs.append(m.path / src)
+    for i in pt.get("include", []):
+        if not str(i).startswith(H.THIRD_PARTY) or ".." in str(i):
+            raise H.HarnessError(f"{m.id}: part {f}: include {i!r} must be under {H.THIRD_PARTY}/")
+        incs += ["-I", str(H.ROOT / i)]
+    return srcs, incs
+
+
+def _obj_name(d: Path, sp: Path, names: set) -> Path:
+    o = d / (sp.name + ".o")
+    if o.name in names:                          # two files of one name (ft8/x.c, common/x.c)
+        o = d / (sp.parent.name + "_" + sp.name + ".o")
+    names.add(o.name)
+    return o
+
+
 def _part_wants(m: H.Module, tag_dir: Path, fpu: str) -> set[str]:
     """The names a module's parts leave undefined (compiled once with the module's settings)."""
     flags = list(H.CFLAGS)
@@ -453,10 +484,14 @@ def _part_wants(m: H.Module, tag_dir: Path, fpu: str) -> set[str]:
     d.mkdir(parents=True, exist_ok=True)
     want: set[str] = set()
     for pt in module_parts(m):
-        for src in pt["sources"]:
-            o = d / f"{str(pt['file']).upper()}_{Path(src).name}.o"
-            H._run([B.GCC, *flags, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"),
-                    "-include", str(tag_dir / "ic705_config.h"), "-c", str(m.path / src), "-o", str(o)])
+        srcs, incs = _part_sources(m, pt)
+        names: set = set()
+        for sp in srcs:
+            o = _obj_name(d, sp, names)
+            o = o.with_name(f"{str(pt['file']).upper()}_{o.name}")
+            fl = [x for x in flags if x not in ("-Wall", "-Werror")] + ["-w"] if (H.ROOT / H.THIRD_PARTY) in sp.resolve().parents else flags
+            H._run([B.GCC, *fl, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"), *incs,
+                    "-include", str(tag_dir / "ic705_config.h"), "-c", str(sp), "-o", str(o)])
             want |= {line.split()[-1] for line in H._run([B.NM, "-u", str(o)]).splitlines()}
     return want
 
@@ -471,6 +506,18 @@ def _elf_symbols(elf: Path) -> dict[str, tuple[int, str]]:
             v = (int(p[1], 16), p[3])
             out[p[7]] = v if p[7] not in out or out[p[7]] == v else None
     return out
+
+
+def part_mark(m: H.Module, m_elf: Path, m_image: bytes, m_base: int, m_size: int, m_far: int) -> int:
+    """The word (header 0x0C) that ties a module and its parts: the parts hold addresses of this very build of
+    the module, so it is made from the module's id, its place and image, and the address of each of its
+    functions and variables. The loader refuses a part whose word differs (-24, "loader.not_its_part"): a part of
+    another module, or of the same module built apart (another version, another radio's set). Never 0."""
+    h = zlib.crc32(m.id.encode("utf-8") + bytes(1) + struct.pack("<3I", m_base, m_size, m_far))
+    h = zlib.crc32(m_image, h)
+    for name, v in sorted(_elf_symbols(m_elf).items()):
+        h = zlib.crc32(f"{name} {v}\n".encode("utf-8"), h)
+    return h & 0xFFFFFFFF or 1
 
 
 def build_part(profile: H.Profile, m: H.Module, pt: dict, m_tag_dir: Path, m_elf: Path, m_base: int,
@@ -488,10 +535,14 @@ def build_part(profile: H.Profile, m: H.Module, pt: dict, m_tag_dir: Path, m_elf
         flags = [x for x in flags if not x.startswith("-mfloat-abi")] + H.FPU_BUILDS[fpu]
     cfg = m_tag_dir / "ic705_config.h"
     objs = []
-    for src in pt["sources"]:
-        sp = m.path / src
-        o = d / (Path(src).name + ".o")
-        H._run([B.GCC, *flags, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"), "-include", str(cfg),
+    srcs, incs = _part_sources(m, pt)
+    names: set = set()
+    tp = H.ROOT / H.THIRD_PARTY
+    for sp in srcs:
+        o = _obj_name(d, sp, names)
+        # third-party code as the module's [build] sources are (harness: without -Wall -Werror, and -w)
+        fl = [x for x in flags if x not in ("-Wall", "-Werror")] + ["-w"] if tp in sp.resolve().parents else flags
+        H._run([B.GCC, *fl, "-I", str(H.SDK / "include"), "-I", str(m.path / "src"), *incs, "-include", str(cfg),
                 "-c", str(sp), "-o", str(o)])
         objs.append(o)
     rel = d / "part.o"
@@ -840,7 +891,7 @@ SHIFT_CHECK = (0x12340, -0x2340)          # format 4: the second link, this far 
 def _link_module(profile, m, obj, exports, resident_elf, base, obj_dir, far_bytes, measure=False, fpu="vfpv3",
                  icm=3, far_shift=0, check=True, lib=None, area_end=None, lib_exports=None, keep_syms=()):
     mem = profile.data["memory"]
-    area_len = 0x1000000 if measure else (area_end or mem["code_end"]) - base   # measure: 16 MiB, nothing is kept
+    area_len = 0x1000000 if measure else (area_end or H.run_area(profile)[1]) - base   # measure: 16 MiB, nothing is kept
     if not check:
         area_len += SHIFT_CHECK[0]
     ld = obj_dir / "module.ld"
@@ -952,9 +1003,9 @@ def module_file4(m_dir: Path, image: bytes, bss: int, exports: dict[str, str], m
     (REL_*), a MOVT followed by the low 16 bits of its address]; 0x14 counts their words. Addresses are the link's (0x18);
     the loader moves them to where it puts the module. A library (is_lib): 0x84 its export table
     (ic__lib_exports, link address) and 0x88 its entries; 0 in a module.
-    Parts: a module with [[part]] has 0x0C its id's CRC-32 (owner) and
-    0x8C the room its parts are read into (room); a part (part_name) has PERM_PART, 0x0C its
-    module's CRC-32, 0x84 / 0x88 its export table, no hooks."""
+    Parts: a module with [[part]] has 0x0C its build's mark (part_mark; owner)
+    and 0x8C the room its parts are read into (room); a part (part_name) has PERM_PART, 0x0C its
+    module's mark, 0x84 / 0x88 its export table, no hooks."""
     mv = json.loads((m_dir / "moves.json").read_text(encoding="ascii"))
     hk = abi_hooks()
     oh = m.optional_hooks() if m else set()
@@ -1007,6 +1058,64 @@ MAX_MODS = 20                                    # sdk/src/loader.c: the list it
 MAX_HOOKS = 16                                   # sdk/src/loader.c: hook entries in one module file
 
 
+# The resident part's copy to [memory] run, for a program with too little
+# room after it: the image is made longer, past code_end, where the stage-2 loader unpacks it along with
+# the program; the program's own start would then write its variables over it. So a call early in the
+# start ([sites.early], before the variables are set up) comes here first: the bytes are copied to where
+# they run, the data cache is cleaned to where instructions are fetched from, the instruction cache and
+# the branch predictor are dropped, and the stock function is entered as the call would have.
+EARLY_S = """.syntax unified
+.arm
+.section .text, "ax"
+.global _start
+_start:
+    push {r0-r3, r12, lr}
+    ldr r0, =__early_from
+    ldr r1, =__early_to
+    ldr r2, =__early_end
+1:  ldm r0!, {r3, r12}
+    stm r1!, {r3, r12}
+    cmp r1, r2
+    blo 1b
+    ldr r1, =__early_to
+2:  mcr p15, 0, r1, c7, c11, 1          @ DCCMVAU
+    add r1, r1, #32
+    cmp r1, r2
+    blo 2b
+    mov r0, #0
+    dsb
+    mcr p15, 0, r0, c7, c5, 0           @ ICIALLU
+    mcr p15, 0, r0, c7, c5, 6           @ BPIALL
+    dsb
+    isb
+    pop {r0-r3, r12, lr}
+    ldr pc, =__early_next
+    .ltorg
+"""
+
+
+def early_copy(at: int, to: int, payload: bytes, then: int, obj_dir: Path) -> bytes:
+    """The copy routine for `payload` (placed right after it in the image), linked at `at`; it ends
+    by entering `then`. Its length is a multiple of 32, and it copies 8 bytes at a time."""
+    if at & 3 or to & 31:
+        raise H.HarnessError(f"early copy: {at:#x} / {to:#x} are not aligned")
+    src, ld, elf, out = (obj_dir / f"early.{x}" for x in ("S", "ld", "elf", "bin"))
+    src.write_text(EARLY_S, encoding="ascii")
+    ld.write_text(f"""
+SECTIONS {{
+  .text {at:#x} : {{ *(.text*) . = ALIGN(32); }}
+  __early_from = .;
+  /DISCARD/ : {{ *(.comment) *(.ARM.attributes) }}
+}}
+""", encoding="ascii")
+    end = to + (len(payload) + 7 & ~7)
+    H._run([B.GCC, "-marm", "-mcpu=cortex-a9", "-nostdlib", "-T", str(ld), f"-Wl,--defsym=__early_to={to:#x}",
+            f"-Wl,--defsym=__early_end={end:#x}", f"-Wl,--defsym=__early_next={then:#x}", "-o", str(elf), str(src)])
+    H._run([B.OBJCOPY, "-O", "binary", str(elf), str(out)])
+    code = out.read_bytes()
+    return code + bytes(_symbols(elf)["__early_from"] - at - len(code))
+
+
 def rtos_extend_patch(profile: H.Profile, program: bytes, image: bytearray, pbase: int,
                       r_syms: dict[str, int]) -> dict | None:
     """[rtos_extend] (the IC-7300): the RTOS's thread count, its TCB pool's
@@ -1051,8 +1160,13 @@ def module_format(profile: H.Profile, icm: int | None, sd: bool) -> int:
             raise H.HarnessError("module files of format 4 are for the SD build (--sd)")
         return 3                                        # no module file: the format does not matter
     icm = icm or want
-    if icm not in (3, 4) or (icm == 3 and H.model_of(profile).id != "ic705"):
-        raise H.HarnessError(f"--icm {icm}: the {profile.id} resident part reads format 4 only")
+    can = H.model_of(profile).icm                       # core/models.toml: the formats this radio's can read
+    if want not in can:
+        raise H.HarnessError(f"{profile.id}: [sdk] icm {want} is not a format the {H.model_of(profile).name}'s "
+                             f"resident part reads ({H.MODELS_FILE.name}: {can})")
+    if icm not in can:
+        raise H.HarnessError(f"--icm {icm}: the {profile.id} resident part reads format "
+                             f"{' or '.join(map(str, sorted(can)))} only")
     return icm
 
 
@@ -1085,6 +1199,7 @@ def file_models(m: H.Module, built_for: H.Model, fpu: str) -> list[str]:
         names = [x for x in names if fpu in known[x].fpu]
     for x in names:
         H.check_model([m], known[x], None, combined=False)
+        H.check_screen(known[x])                       # one file: one screen (ic705.h IC_SCREEN_W / _H)
         if "fpu" in m.permissions:
             H.check_fpu(known[x], fpu)
     return names
@@ -1138,6 +1253,7 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
     obj_dir = out / "obj"
     obj_dir.mkdir(parents=True, exist_ok=True)
     mem = profile.data["memory"]
+    run = H.run_area(profile)
     # the loader's parts only when a module of this build has some (the IC-705's module area keeps the KB)
     def _has_parts(d: Path) -> bool:
         try:
@@ -1169,16 +1285,16 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
                                                                    module_far(m, sd), mod_fpu(m), icm, lib=lib_of(m))
     sizes = {"code_bytes": len(m_image), "ram_bytes": m_size - len(m_image) + m_far}
     H.check_resources(m, sizes)
-    if base + m_size > mem["code_end"]:
-        raise H.HarnessError(f"{m.id}: {m_size} bytes from {base:#x} do not fit below {mem['code_end']:#x}")
+    if base + m_size > run[1]:
+        raise H.HarnessError(f"{m.id}: {m_size} bytes from {base:#x} do not fit below {run[1]:#x}")
     # the resident part's bytes (code, data, zeroed variables)
     rbin = obj_dir / "resident.bin"
     H._run([B.OBJCOPY, "-O", "binary", str(r_elf), str(rbin)])
     resident = bytearray(rbin.read_bytes())
-    resident += bytes(r_end - mem["code_start"] - len(resident))
+    resident += bytes(r_end - run[0] - len(resident))
     # stage 1 "loader": the table holds the module's hook functions (fill_table=False:
     # the table stays empty, as at power-on before a loader has filled it)
-    table = r_syms["ic__hook_slots"] - mem["code_start"]
+    table = r_syms["ic__hook_slots"] - run[0]
     for i, hook in enumerate(hooks):
         if fill_table and not sd and hook in exports:      # sd: the loader fills it at run time
             struct.pack_into("<I", resident, table + 4 * i, m_syms[exports[hook]])
@@ -1212,8 +1328,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
                                                                   module_far(mk, sd), mod_fpu(mk), icm, lib=lib_of(mk))
                 mk_dir = odir
                 H.check_resources(mk, {"code_bytes": len(img), "ram_bytes": size - len(img) + far})
-                if base + size > mem["code_end"]:
-                    raise H.HarnessError(f"{mk.id}: {size} bytes from {base:#x} do not fit below {mem['code_end']:#x}")
+                if base + size > run[1]:
+                    raise H.HarnessError(f"{mk.id}: {size} bytes from {base:#x} do not fit below {run[1]:#x}")
             name = _icm_name(mk)
             if name in names:
                 raise H.HarnessError(f"{mk.id}: a second module file named {name}")
@@ -1223,8 +1339,14 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
             pts = module_parts(mk)
             if pts and (icm != 4 or not sd):
                 raise H.HarnessError(f"{mk.id}: parts need module files of format 4 (--sd)")
-            owner = zlib.crc32(mk.id.encode("utf-8")) & 0xFFFFFFFF if pts else 0
+            owner = part_mark(mk, mk_elf, img, base, size, far) if pts else 0
             room = int(mk.raw.get("parts", {}).get("room", 0)) if pts else 0
+            ch = profile.data.get("code_heap")
+            if ch and (lk or room):                 # both in the one block borrowed for code (runtime.c, loader.c)
+                need = ((lk.size if lk else 0) + 63 & ~63) + (room + 63 & ~63)
+                if need > ch["bytes"]:
+                    raise H.HarnessError(f"{mk.id}: its library and parts take {need} bytes, [code_heap] of "
+                                         f"{profile.id} is {ch['bytes']}")
             part_info = []
             for pt in pts:
                 mfar = (msyms["__far_start"], msyms["__far_end"]) if far else None
@@ -1277,6 +1399,18 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
     else:
         payload = bytes(resident) + bytes(base - r_end) + m_image + bytes(m_size - len(m_image))
     pbase = profile.data["firmware"]["program_base"]
+    early = None
+    if "run" in mem:
+        # the image carries the copy routine and, after it, what runs elsewhere
+        at_early, early_to = profile.sites["early"]["at"], profile.sites["early"]["original"]
+        if B.bl_target(struct.unpack_from("<I", program, at_early - pbase)[0], at_early) != early_to:
+            raise H.HarnessError(f"site early at {at_early:#x} is not the expected BL (profile mismatch)")
+        payload += bytes(-len(payload) % 8)                 # copied 8 bytes at a time
+        stub = early_copy(mem["code_start"], run[0], payload, early_to, obj_dir)
+        if mem["code_start"] + len(stub) + len(payload) > run[0]:
+            raise H.HarnessError(f"{profile.id}: the resident part's copy in the image would reach [memory] run")
+        early = {"at": hex(at_early), "from": hex(mem["code_start"] + len(stub)), "to": hex(run[0]), "bytes": len(payload)}
+        payload = stub + payload
     if pbase + len(program) > mem["code_start"]:
         # the IC-7300: the program image already covers the gap with 0xFF (its length is kept)
         at = mem["code_start"] - pbase
@@ -1292,6 +1426,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         if B.bl_target(word, at) != profile.sites[s]["original"]:
             raise H.HarnessError(f"site {s} at {at:#x} is not the expected BL (profile mismatch)")
         struct.pack_into("<I", image, at - pbase, B.bl_word(at, r_syms[f"ic__site_{s}"] & ~1))
+    if early:
+        struct.pack_into("<I", image, at_early - pbase, B.bl_word(at_early, mem["code_start"]))
     version_patched = H.version_display_patch(profile, program, image, pbase, r_syms)
     rtos_patched = rtos_extend_patch(profile, program, image, pbase, r_syms)
     # the tests look for symbols in obj/mod.elf (the resident part: ic__log, ...) and
@@ -1317,14 +1453,16 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         "mod_program_sha256": hashlib.sha256(bytes(image)).hexdigest(),
         "sdk": ".".join(map(str, H.SDK_VERSION)),
         "payload": {"start": hex(mem["code_start"]), "bytes": len(payload), "limit": mem["code_end"] - mem["code_start"]},
-        "split": {"resident_bytes": r_end - mem["code_start"], "module_base": hex(base), "module_bytes": m_size,
-                  "module_area": mem["code_end"] - base, "hooks": hooks, "sd": sd, "icm_format": icm if sd else None},
+        "split": {"resident_bytes": r_end - run[0], "module_base": hex(base), "module_bytes": m_size,
+                  "module_area": run[1] - base, "hooks": hooks, "sd": sd, "icm_format": icm if sd else None},
         "sites": {s: hex(profile.sites[s]["at"]) for s in sites},
         "modules": [{"id": m.id, "path": str(m.path), "tag": m.tag, "name": m.name, "version": m.version, "license": m.license,
                      "permissions": m.permissions, "hooks": m.hooks, "settings": values, "sizes": sizes,
                      "source_sha256": H.source_hash(m.path)}],
         "symbols": {k: hex(v) for k, v in syms.items() if k.startswith(("ic__", "m_"))},
     }
+    if early:
+        report["early_copy"] = early
     if sd:
         report["sd_modules"] = sd_mods
         report["sd_libraries"] = sd_libs

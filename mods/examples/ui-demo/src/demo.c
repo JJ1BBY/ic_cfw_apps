@@ -54,8 +54,8 @@ static void text_screen(void)
 {
     static const char nihon[] = {(char)0x93, (char)0xFA, (char)0x96, (char)0x7B};   /* 日本 in Shift_JIS */
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     ic_text(240, 3, "TEXT", 14, IC_COL_TEXT, IC_TEXT_CENTRE);
     ic_text(469, 3, "5/5", 14, IC_COL_TEXT, IC_TEXT_RIGHT);
     ic_ui_list_row(0, 0, 0, 1);
@@ -80,7 +80,7 @@ static void draw(uint32_t s)
         slider_screen();
     else if (s == 5)
         text_screen();
-    ic_overlay_window(0, 272);
+    ic_overlay_window(0, IC_SCREEN_H);
     ic_overlay_show(1);
     ic_log_u32("uidemo.drawn", s);
 }
@@ -89,7 +89,7 @@ void on_launch(void)
 {
     if (screen)
         return;
-    if (!ic_overlay_open(0, 272))
+    if (!ic_overlay_open(0, IC_SCREEN_H))
         return;
     ic_log_u32("uidemo.colors", (uint32_t)ic_gfx_colors());
     ic_input_grab(1);

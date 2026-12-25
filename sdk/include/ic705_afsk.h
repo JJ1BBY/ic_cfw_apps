@@ -21,7 +21,7 @@ int ic_afsk_recv(uint8_t *frame, uint32_t max);
 /* 1 while a packet seems to be on the channel (flags heard, until 0.3 s after the last); anywhere */
 int ic_afsk_busy(void);
 
-/* ---- sending (permission "tx"), through the radio's own voice TX (CLAUDE.md, the transmit rules) ---- */
+/* ---- sending (permission "tx"), through the radio's own voice TX (this project's rules for transmitting) ---- */
 /* worker thread: voice memory T<channel+1> becomes `seconds` (1..10) of silence; the user's
  * recording there is copied aside first (C:\IC-705\AFSKT<n>.BAK, marker .INF) and put back by
  * ic_afsk_restore (also at the next prepare, after a power cut). 1 = ready */

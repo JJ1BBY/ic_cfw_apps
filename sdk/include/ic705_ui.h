@@ -1,5 +1,5 @@
 /* SDK: drawing in colour on the layer over the radio's screen, in the radio's
- * own style (: the colours and sizes measured on the radio's
+ * own style (the colours and sizes measured on the radio's
  * screens). MIT, see sdk/LICENSE. Permission "ui.draw"; open the layer first
  * (ic_overlay_open). Colours are 0xAARRGGBB (alpha 0 = the radio's screen
  * shows through, 0xFF = opaque). With the plain layer (ic_gfx_colors() == 2:

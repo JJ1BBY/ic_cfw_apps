@@ -12,5 +12,6 @@ keys/
 # data that cannot be published (see README): made by each user
 *.ICM
 *.ICL
+*.ICP
 __pycache__/
 .venv/

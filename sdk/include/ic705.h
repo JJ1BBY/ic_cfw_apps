@@ -14,8 +14,24 @@
 
 #define IC_SDK_VERSION_MAJOR 0
 #define IC_SDK_VERSION_MINOR 2
+#define IC_SDK_VERSION_PATCH 3        /* 0.2.1: ic705_radio.h, ic705_band.h, ic_tx_frequency_hz;
+                                       * 0.2.2: ic_ui_two_bands, ic_ui_band_notice, ic_my_position;
+                                       * 0.2.3: ic_voice_tx_wav_rate (ic705_radio.h) */
 
-/* Key codes passed to the "key.event" hook (presses only). */
+/* The screen, in pixels: the same on every radio a module file is built for (core/models.toml
+ * `screen`; the harness refuses a file for radios whose screens differ). */
+#define IC_SCREEN_W 480u
+#define IC_SCREEN_H 272u
+
+/* A radio with two receivers (MAIN and SUB bands): the receive audio ("audio.rx"), the frequency
+ * and mode this API reads and sets (ic_frequency_hz, ic_radio_tune, ic_radio_mode) and the
+ * launcher's modes are the MAIN band's, the one the radio transmits on. The SDK never switches
+ * the bands, swaps them or picks the one to transmit on: that stays with the radio's own keys. */
+
+/* Key codes passed to the "key.event" hook (presses only). The IC-705 and the IC-7300 both have
+ * MIC UP / DOWN, VOX, MENU, FUNCTION, MSCOPE, QUICK, EXIT, AUTOTUNE, LOCK, RIT, MULTI and PBT (and
+ * the IC-9700's manual names them all): a module that keeps to these works the same on each.
+ * A radio's other keys reach modules by its profile's [key_map] (CALL and AF are the IC-705's). */
 enum {
     IC_KEY_MIC_UP = 0x01, IC_KEY_MIC_DOWN = 0x02,
     IC_KEY_CALL = 0x03,          /* CALL/DR (held about 1 s: DR) */
@@ -37,7 +53,8 @@ enum {
  * with ic_tx_request (IC_TX_VOICE) is on the air, the next transmit samples
  * (8 kHz, signed 16-bit) before they go to the DSP; the handler may replace
  * them. Not called for a voice memory the user sends from the radio's own
- * buttons. Runs in a firmware thread. This changes the transmitted audio
+ * buttons. The rate is the same on every radio: on the IC-9700, whose own is
+ * 16 kHz, the resident part doubles it. Runs in a firmware thread. This changes the transmitted audio
  * only, never the transmit frequency. */
 #define IC_AUDIO_TX_RATE 8000
 #define IC_AUDIO_TX_BLOCK 6
@@ -82,7 +99,9 @@ struct ic_tx_req {
 #define IC_TX_E_EMPTY   (-4)          /* the voice memory has no file */
 #define IC_TX_E_MODE    (-5)          /* CW: not CW / CW-R, or break-in OFF; DV: not DV, DV data TX not Auto,
                                          DV fast data ON, MY call sign empty, or the DV data path in use */
-#define IC_TX_E_INHIBIT (-6)          /* the radio's own judgement: it may not transmit now */
+#define IC_TX_E_INHIBIT (-6)          /* the radio's own judgement: it may not transmit now; or a state in which the SDK
+                                         does not (IC-9700: DD, satellite, dualwatch, SUB operated), also one that
+                                         came while on the air: the SDK stopped it */
 #define IC_TX_E_BUSY    (-7)          /* the channel did not clear within give_up_ms */
 #define IC_TX_E_TIMEOUT (-8)          /* stopped by the SDK at max_ms */
 #define IC_TX_E_STOPPED (-9)          /* stopped because the module was taken out */
@@ -103,7 +122,7 @@ void ic_tx_channel_busy(int busy);
 /* the radio's own voice TX: 1 while it plays a memory (any, also the user's) */
 int ic_voice_tx_busy(void);
 /* what the firmware knows of memory T<ch+1>: 0 = recorded, 1 = empty,
- * 3 = not checked yet */
+ * 2 = a file the radio does not take (IC-9700: its rate, ic_voice_tx_wav_rate), 3 = not checked yet */
 int ic_voice_tx_memory(uint32_t ch);
 /* ask the firmware to check the voice TX files again (as when a card goes
  * in); returns 0 if its file thread was busy (try again later) */
@@ -263,6 +282,11 @@ void ic_clock(struct ic_clock *c);
 /* permission "radio.read": the operating frequency in Hz (read only), and
  * whether the radio's mode list (tap the mode at the top left) is open */
 uint32_t ic_frequency_hz(void);
+/* the frequency a transmission started now would go out on (split, duplex, a satellite mode's other
+ * band ... as the radio itself reckons it); 0 = this radio's profile does not give it: then only the
+ * operating frequency is known, and a module must not take it for the transmit frequency where the
+ * two can differ. Read only; it decides nothing (the radio's own judgement does) */
+uint32_t ic_tx_frequency_hz(void);
 int ic_ui_mode_list_open(void);
 /* the CW pitch set on the radio (MULTI > CW PITCH), 300..900 Hz; 0 if unknown */
 uint32_t ic_cw_pitch_hz(void);
@@ -311,7 +335,8 @@ int ic_preset_unload(void);
  * not cover is refused, and the transmit range is not touched. Not while
  * transmitting. Call from a hook in task context (touch.event, key.filter,
  * ui.tick), not from a worker thread. 0 = set, -1 = bad arguments,
- * -2 = transmitting, -3 = refused by the radio. */
+ * -2 = transmitting, -3 = refused by the radio, or (a radio with two receivers) the SUB band is the one
+ * operated: these set the MAIN band, the one ic_frequency_hz reads, and never pick the band. */
 int ic_radio_tune(uint32_t hz);
 int ic_radio_mode(int mode, int filter);
 
@@ -333,30 +358,56 @@ int ic_settings_save(void);                       /* worker: write all; 1 = writ
  * draw while the list is shown, and redraw when ic_launcher_epoch() changes. */
 int ic_launcher_open(void);
 uint32_t ic_launcher_epoch(void);
+
+/* A module that draws a band over the lower rows (152..271), on a radio that can show its two bands
+ * there (IC-9700, SDK 0.2.2). ic_ui_two_bands (permission "radio.read"): 1 while it does (dualwatch on, or
+ * the satellite mode); draw no band then (the owner, 2026-12-25). Always 0 on a radio with one band. The
+ * SDK only reads this, it never switches it.
+ * ic_ui_band_notice (permission "ui.draw"): call it where the module STARTS, never where it stops, with its
+ * short name: if the two bands are shown, "<name> BAND IS HIDDEN / DUALWATCH OFF SHOWS IT" stands in those
+ * rows for 3 s, or until a key or a touch. ic_launcher_open() is 1 meanwhile, and ic_launcher_epoch() goes on
+ * after it. Task context (ui.tick, touch.event, the launcher's entry); the name is copied. */
+int ic_ui_two_bands(void);
+void ic_ui_band_notice(const char *name);
 /* SD builds: 1 once the module is being taken out of RAM
  * (another module was chosen in the launcher). Its threads then finish their
  * work and return; one still running 5 s later is ended at its next
  * ic_sleep_ms. [launcher] stop names a function called first (ui.tick). */
 int ic_module_stopping(void);
 
-/* permission "gps.read": the radio's own GPS position (its internal receiver).
+/* permission "gps.read": the radio's own GPS position (its internal receiver; the IC-9700: one on its
+ * [DATA] jack with GPS Select = External, which the user may not have: ask ic_my_position next. After it is
+ * unplugged the radio takes its last position as good for 2 minutes, and so does this).
  * 1 = a fix (mode 2 = 2D or 3 = 3D) and f filled; 0 = no fix (f->mode 1, or
  * 0 if the receiver has said nothing yet; the position is then the last one
  * or zero and must not be used). Latitude and longitude in 1e-7 degrees,
  * + = north / east (the radio keeps 0.001 minute, about 1.9 m; its text has a
  * fourth decimal that is always 0). The date and time (UTC) are those of the last fix: compare them
- * with ic_clock() to see how old it is. Any context; it only reads RAM. */
+ * with ic_clock() to see how old it is. Any context; it only reads RAM.
+ *
+ * Where the radio is, in a module: ask both calls each time, whatever ic_has("gps.read") says. It is 1 on a radio
+ * whose receiver is an extra too, so it must not switch ic_my_position off, nor stand for "a fix will come".
+ * ic_gps_fix first, then ic_my_position; never both answer 1 (the radio's GPS Select is one or the other). The
+ * module's own setting comes last where it always has a value, before ic_my_position where the user typed it in.
+ * A radio whose only place is its receiver: ic_has("gps.read") with ic_my_position() == -1 (the IC-705). */
 struct ic_gps_fix {
     int32_t lat_e7, lon_e7;
     uint8_t mode;                         /* 0 nothing yet, 1 no fix, 2 2D, 3 3D */
     uint8_t day, month, year;             /* year - 2000 */
     uint8_t hour, min, sec;               /* UTC */
 };
+/* on a radio without "gps.read" (ic_has): -1, and *f is not written: test for == 1, not for non-zero */
 int ic_gps_fix(struct ic_gps_fix *f);
+/* permission "radio.read" (SDK 0.2.2): the position the user typed into the radio's own menu, on a radio
+ * that has one (IC-9700: MY Position, with GPS Select = Manual). 1 = chosen there, and lat / lon filled as in
+ * ic_gps_fix (0.001 minute); 0 = not chosen, or still as new (0, 0); -1 = this radio has none (IC-705,
+ * IC-7300). Nothing was measured: it says where the user said the radio is, not where it is now. */
+int ic_my_position(int32_t *lat_e7, int32_t *lon_e7);
 
 /* Hook "gps.nmea" (permission "gps.read"): the GPS receiver's NMEA text as
  * the radio reads it, void handler(const char *bytes, uint32_t n). Only the
- * sentence types the radio knows; every byte once, in order; a sentence comes
+ * sentence types the radio knows (the IC-9700: every line its receiver sends);
+ * every byte once, in order; a sentence comes
  * in several calls (n 1..200, never past its '\n'). Check the checksum yourself
  * (whether the radio has checked it by then is not known). Runs in a firmware thread (the GPS
  * reading): copy the bytes and return. Speed and course (RMC fields 7 and 8)
@@ -384,6 +435,8 @@ int ic_file_delete(const char *path);     /* 0 = deleted (the file must not be o
  * with an address, a gateway and a DNS server (never in its access point
  * mode); the value says what is missing. Up to 2 connections per module; the
  * resident part closes those still open when the module is taken out. */
+/* The words are the WLAN's; a wired LAN (ic705_radio.h ic_net_kind_name) answers OFF = not in use,
+ * STATION_JOINING = no link or no address yet, STATION_UP = an address, never ACCESS_POINT. */
 #define IC_NET_OFF              0   /* ic_net_state: WLAN off */
 #define IC_NET_ACCESS_POINT     1   /* the radio is the access point */
 #define IC_NET_STATION_JOINING  2   /* a station, not joined or no address yet */

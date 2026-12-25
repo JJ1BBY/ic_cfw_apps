@@ -5,8 +5,9 @@ short = "APRSM"                   # the settings file C:\IC-705\APRSM.SET
 version = "0.0.1"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL）と手で送るビーコンに、APRS のメッセージを足したもの。地図は無い（[MAP] の場所が [MSG]）。[MSG] のページで受けたメッセージと送ったメッセージ（届いた／送り中／あきらめた）を見て、[NEW]／[REPLY] でキーボードから 67 文字まで書いて送る。自分あて（設定 mycall）で番号つきのメッセージには ack を返す。送るのも ack も、送信が ON のときだけ、ビーコンと同じ送信の道（チャンネルが空くのを待つ、FM、ボイス送信 T7、止め、見張り）を通る。違う送信どうしは 10 秒あけ、同じメッセージと同じ ack は 30 秒以上あける。1 時間に 30 回まで。始めるたびに送信は切。節。"
-sdk = ">=0.2, <0.3"
+description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL）と手で送るビーコンに、APRS のメッセージを足したもの。地図は無い（[MAP] の場所が [MSG]）。[MSG] のページで受けたメッセージと送ったメッセージ（届いた／送り中／あきらめた）を見て、[NEW]／[REPLY] でキーボードから 67 文字まで書いて送る。自分あて（設定 mycall）で番号つきのメッセージには ack を返す。送るのも ack も、送信が ON のときだけ、ビーコンと同じ送信の道（チャンネルが空くのを待つ、FM、ボイス送信 T7、止め、見張り）を通る。違う送信どうしは 10 秒あけ、同じメッセージと同じ ack は 30 秒以上あける。1 時間に 30 回まで。始めるたびに送信は切。"
+sdk = ">=0.2.3, <0.3"
+models = ["ic705", "ic9700"]   # one file for both
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -53,7 +54,8 @@ ram_bytes = 10240
 # "tx": a beacon, a message or an acknowledgement through the radio's voice TX (T7), off at
 # every start
 [permissions]
-list = ["tx", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+list = ["tx", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd"]
+optional = ["gps.read"]                  # without a GPS receiver: the settings' lat / lon, or the radio's own typed position
 
 [[settings]]
 key = "freq"

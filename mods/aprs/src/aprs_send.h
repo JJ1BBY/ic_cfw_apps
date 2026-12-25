@@ -8,7 +8,7 @@
 /* why a beacon was not sent (aprs_tx_why) */
 enum {
     WHY_NONE, WHY_OFF, WHY_NOT_READY, WHY_CALL, WHY_FREQ, WHY_POS, WHY_TOO_SOON, WHY_HOUR, WHY_BUSY,
-    WHY_LOCKED, WHY_TX, WHY_MODE, WHY_FRAME
+    WHY_LOCKED, WHY_TX, WHY_MODE, WHY_FRAME, WHY_TWO_BANDS, WHY_INHIBIT
 };
 /* the steps (aprs_tx_step) */
 enum { STEP_IDLE, STEP_WAIT, STEP_MODE, STEP_KEYED, STEP_TAIL };
@@ -34,9 +34,17 @@ void send_settings(void);
 extern volatile uint32_t aprs_set_state, aprs_set_save;
 #endif
 
+/* may something go out on `want` (the APRS frequency)? Only when the radio is on it and a transmission
+ * would go out on it too: tx is ic_tx_frequency_hz(), another one in split, duplex or a satellite mode,
+ * 0 = the radio cannot say: then not (never sent on a guess) */
+static inline uint32_t send_freq_ok(uint32_t want, uint32_t rx, uint32_t tx)
+{
+    return want && rx == want && tx == want;
+}
+
 struct send_in {
     uint32_t now;                            /* 9.6 kHz samples (the receive audio: it runs while sending) */
-    uint32_t freq_ok;                        /* the radio is on the APRS transmit frequency */
+    uint32_t freq_ok;                        /* send_freq_ok() */
     uint32_t busy;                           /* a packet on the channel */
     uint32_t own_ok;
     int32_t lat, lon;                        /* 1e-7 degrees */

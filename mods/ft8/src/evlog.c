@@ -1,4 +1,4 @@
-/* FT8's events on the SD card (2026-12-14, the owner: 「記録を足して」, after
+/* FT8's events on the SD card (2026-12-14, asked for by the owner, after
  * the radio showed "TX OFF" and nothing could tell why), MIT.
  * The SDK keeps every ic_log line (the resident part's and this module's) in
  * a ring of 2 KB in RAM (sdk/src/runtime.c, ic__log). The worker copies the

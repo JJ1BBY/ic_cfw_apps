@@ -20,7 +20,7 @@
 #define BASE 26u                         /* the baseline in it (sizes up to 24) */
 #define MAXLEN 64u
 #define NQ 32u                         /* a screen of the radio's parts: ~20 strings */
-#define LAYER 18u                        /* the firmware's layer whose surface is lent to us while drawing */
+#define LAYER IC_TEXT_LAYER              /* the firmware's layer whose surface is lent to us while drawing */
 
 uint8_t *ic__ov_buffer_any(uint32_t *stride, uint32_t *lines, uint32_t *colour);
 extern volatile uint32_t ic__overlay_locked;
@@ -499,9 +499,9 @@ void ic__text_flip(void)
     }
 #endif
 #else
-    volatile uint32_t *s = (volatile uint32_t *)(IC_TEXT_CONTEXT + 0xF4u + 4u * LAYER);
+    volatile uint32_t *s = (volatile uint32_t *)(IC_TEXT_CONTEXT + IC_TEXT_SURFACES_AT + 4u * LAYER);
     volatile uint32_t *w = (volatile uint32_t *)(IC_TEXT_CONTEXT + 4u + 4u * LAYER);
-    volatile uint32_t *h = (volatile uint32_t *)(IC_TEXT_CONTEXT + 0x50u + 4u * LAYER);
+    volatile uint32_t *h = (volatile uint32_t *)(IC_TEXT_CONTEXT + IC_TEXT_HEIGHTS_AT + 4u * LAYER);
     volatile uint32_t *t = (volatile uint32_t *)(IC_TEXT_LAYERS + 8u * LAYER);
     uint32_t ss = *s, sw = *w, sh = *h, t0 = t[0], t1 = t[1];
     *s = surf; *w = TW; *h = TH;

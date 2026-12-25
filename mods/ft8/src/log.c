@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 #include "ic705.h"
+#include "ic705_band.h"
+#include "ic705_radio.h"
 #include "ft8_shared.h"
 
 #define REC_BYTES 320u                 /* one ADIF record */
@@ -89,21 +91,6 @@ void ft8_log_utc(const struct ic_clock *local, struct ic_clock *u)
     u->hour = (uint8_t)h;
 }
 
-static const char *band(uint32_t hz)
-{
-    static const struct { uint32_t lo, hi; const char *name; } b[] = {
-        { 1800000, 2000000, "160m" }, { 3500000, 4000000, "80m" }, { 5000000, 5500000, "60m" },
-        { 7000000, 7300000, "40m" }, { 10100000, 10150000, "30m" }, { 14000000, 14350000, "20m" },
-        { 18068000, 18168000, "17m" }, { 21000000, 21450000, "15m" }, { 24890000, 24990000, "12m" },
-        { 28000000, 29700000, "10m" }, { 50000000, 54000000, "6m" }, { 144000000, 148000000, "2m" },
-        { 430000000, 440000000, "70cm" },
-    };
-    for (unsigned i = 0; i < sizeof b / sizeof b[0]; i++)
-        if (hz >= b[i].lo && hz <= b[i].hi)
-            return b[i].name;
-    return "";
-}
-
 /* one QSO; 1 = written */
 int ft8_log_qso(const struct ft8_log_entry *e)
 {
@@ -138,7 +125,7 @@ int ft8_log_qso(const struct ft8_log_entry *e)
     p = field(p, "TIME_ON", time);
     if (e->dial_hz) {
         p = field(p, "FREQ", freq);
-        p = field(p, "BAND", band(hz));
+        p = field(p, "BAND", ic_band_name(ic_band(hz)));
     }
     p = field(p, "RST_SENT", e->sent);
     p = field(p, "RST_RCVD", e->rcvd);
@@ -152,8 +139,16 @@ int ft8_log_qso(const struct ft8_log_entry *e)
             ic_log_u32("ft8.log_open_failed", (uint32_t)-f);
             return 0;
         }
-        static const char head[] = "IC-705 FT8 module log\r\n<ADIF_VER:5>3.1.4 <PROGRAMID:12>IC705-FT8MOD <EOH>\r\n";
-        ic_file_write(f, head, sizeof head - 1);
+        /* "IC-705 FT8 module log", <PROGRAMID:12>IC705-FT8MOD: the radio's own name */
+        char head[96], id[24], *q = id;
+        for (const char *s = ic_model_name(); *s; s++)
+            if (*s != '-')
+                *q++ = *s;
+        q = stpcpy(q, "-FT8MOD");
+        *q = 0;
+        q = stpcpy(stpcpy(head, ic_model_name()), " FT8 module log\r\n<ADIF_VER:5>3.1.4 ");
+        q = stpcpy(field(q, "PROGRAMID", id), "<EOH>\r\n");
+        ic_file_write(f, head, (uint32_t)(q - head));
     }
     uint32_t n = (uint32_t)(p - rec);
     int w = ic_file_write(f, rec, n);

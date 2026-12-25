@@ -1,12 +1,13 @@
 [module]
+models = ["ic705", "ic9700"]   # one file for both; the IC-7300 has no network
 id = "org.ic705cleanroom.aprsigate"
 name = "APRS IGATE（開発中）"
 short = "APRSI"                   # the settings file C:\IC-705\APRSI.SET
 version = "0.0.1"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL、地図）に、本体の WLAN から APRS-IS（インターネットの APRS のサーバー）へのつなぎを足した、受信専用の I ゲート。電波の送信の部分は入っていない（権限 tx なし、audio.tx のフックなし）ので、ネットから来たものが電波に出る道はない。画面の [NET] のページで [NET: ON] にすると設定 server にログインし（パスコードがなければ受け取りだけ）、まわり range_km の局を一覧と地図に別の色で出す。サーバーがパスコードを認めたときだけ [IGATE: ON] にでき、電波で受けたパケットを決まりに従って APRS-IS へ送る（qAO）。どれも始めるたびに切。本体がアクセスポイントの形のときはつながない。〜8 節。"
-sdk = ">=0.2, <0.3"
+description = "APRS RX と同じ受信（FM の音から APRS のパケット、一覧、DETAIL、地図）に、本体のネット（IC-705 は WLAN、IC-9700 は有線 LAN）から APRS-IS（インターネットの APRS のサーバー）へのつなぎを足した、受信専用の I ゲート。電波の送信の部分は入っていない（権限 tx なし、audio.tx のフックなし）ので、ネットから来たものが電波に出る道はない。画面の [NET] のページで [NET: ON] にすると設定 server にログインし（パスコードがなければ受け取りだけ）、まわり range_km の局を一覧と地図に別の色で出す。サーバーがパスコードを認めたときだけ [IGATE: ON] にでき、電波で受けたパケットを決まりに従って APRS-IS へ送る（qAO）。どれも始めるたびに切。本体がアクセスポイントの形のときはつながない。"
+sdk = ">=0.2.2, <0.3"
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -52,9 +53,10 @@ sources = [
 code_bytes = 46080
 ram_bytes = 12288
 
-# no "tx": this module cannot key the radio. "net": TCP through the radio's own WLAN.
+# no "tx": this module cannot key the radio. "net": TCP through the radio's own WLAN or wired LAN.
 [permissions]
-list = ["net", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd", "gps.read"]
+list = ["net", "afsk", "audio.read", "thread", "heap", "heap.firmware", "log", "ui.draw", "ui.input", "time.read", "radio.read", "radio.tune", "settings", "sd"]
+optional = ["gps.read"]                  # without a GPS receiver: the settings' lat / lon, or the radio's own typed position
 
 [[settings]]
 key = "freq"

@@ -4,6 +4,7 @@
  * build-up as the ACARS RX List's band (a part a call, only what changed).
  * Integers only (ui.tick). Colours */
 #include "ic705.h"
+#include "ic705_radio.h"
 #include "ic705_ui.h"
 #include "ui.h"
 
@@ -17,7 +18,7 @@ volatile uint32_t meteor_draws;             /* parts drawn (the tests read it) *
 
 void ui_open(void)
 {
-    ok = (uint32_t)ic_overlay_open(0, 272);
+    ok = (uint32_t)ic_overlay_open(0, IC_SCREEN_H);
     ic_log_u32("meteor.colours", ok ? (uint32_t)ic_gfx_colors() : 0u);
 }
 
@@ -37,8 +38,8 @@ static void num_right(uint32_t x_end, uint32_t y, int v, uint32_t ink)
 
 static void frame(void)
 {
-    ic_gfx_fill(0, UI_TOP, 480, UI_H, IC_COL_BG);
-    ic_gfx_fill(0, UI_TOP, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, UI_H, IC_COL_BG);
+    ic_gfx_fill(0, UI_TOP, IC_SCREEN_W, 1, IC_COL_FRAME);
     ic_gfx_fill(121, UI_TOP + 1u, 1, UI_H - 1u, IC_COL_FRAME);
     ic_gfx_text(UI_DATE_X, UI_HEAD_Y, "PEAK (LOCAL)", 1, IC_COL_TEXT_SUB);
     ic_gfx_text(UI_CODE_X, UI_HEAD_Y, "SHOWER", 1, IC_COL_TEXT_SUB);
@@ -66,6 +67,8 @@ static void sky(const struct ui_view *v, const struct ui_echo *e)
     ic_gfx_text(1, UI_HEAD_Y, v->sky_now ? "NOW" : "PEAK", 1, IC_COL_TEXT);
     if (!v->gps_ok)
         ic_gfx_text(85, UI_HEAD_Y, "NOGPS", 1, IC_COL_WARN);
+    else if (v->gps_ok == 2u)               /* typed into the radio */
+        ic_gfx_text(85, UI_HEAD_Y, "MYPOS", 1, IC_COL_TEXT_SUB);
     if (v->status != UI_OK || !v->n)
         return;
     if (v->sun_up)
@@ -139,6 +142,12 @@ static void echo_panel(const struct ui_echo *e)
         ic_gfx_text(10, 210, "ECHO OFF", 2, IC_COL_TEXT_SUB);
         return;
     }
+    if (e->state == UI_ECHO_TUNE && !e->n_freqs) {
+        ic_gfx_text(4, 184, "NO LIST", 2, IC_COL_WARN);
+        ic_gfx_text(4, 208, "WRITE ON THE CARD", 1, IC_COL_TEXT_SUB);
+        ic_gfx_text(4, 218, "METEOR\\FREQS.TXT", 1, IC_COL_TEXT_SUB);
+        return;
+    }
     if (e->state == UI_ECHO_TUNE) {
         ic_gfx_text(4, 184, "NOT ON", 2, IC_COL_WARN);
         put_u(b, e->dial_khz / 1000u);
@@ -204,6 +213,13 @@ static void freq_list(const struct ui_echo *e)
         if (i < e->n_freqs)
             ic_ui_list_row(r, e->name[i], e->value[i], i == e->active ? 1 : 0);
     }
+    if (!e->n_freqs) {
+        ic_gfx_text(12, 60, "NO FREQUENCY FOR THIS RADIO", 2, IC_COL_WARN);
+        ic_gfx_text(12, 90, "WRITE ONE A LINE IN THE FILE", 2, IC_COL_TEXT);
+        ic_gfx_text(ic_gfx_text(12, 114, ic_model_name(), 2, IC_COL_TEXT), 114, "\\METEOR\\FREQS.TXT", 2, IC_COL_TEXT);
+        ic_gfx_text(12, 150, "NAME,MHZ,USB,WIDE (MSK144)", 2, IC_COL_TEXT_SUB);
+        ic_gfx_text(12, 174, "NAME,MHZ,USB,TONE,1000,10", 2, IC_COL_TEXT_SUB);
+    }
     ic_ui_side_buttons(page > 0u ? 1 : 0, page + 1u < pages ? 1 : 0, 1);
 }
 
@@ -228,7 +244,8 @@ static void row(const struct ui_view *v, uint32_t i)
                         : v->status == UI_NO_MEMORY ? "NO MEMORY" : "LOADING";
         ic_gfx_text(UI_DATE_X, y + 1u, m, 2, v->status == UI_LOADING ? IC_COL_TEXT_SUB : IC_COL_WARN);
         if (v->status == UI_NO_FILE)
-            ic_gfx_text(UI_DATE_X, y + 18u, "IC-705\\METEOR\\SHOWERS.BIN", 1, IC_COL_TEXT_SUB);
+            ic_gfx_text(ic_gfx_text(UI_DATE_X, y + 18u, ic_model_name(), 1, IC_COL_TEXT_SUB), y + 18u,
+                        "\\METEOR\\SHOWERS.BIN", 1, IC_COL_TEXT_SUB);
     }
     if (r->used && v->status == UI_OK) {
         const uint32_t ink = sel ? IC_COL_TEXT_ON_LIGHT : r->past ? IC_COL_TEXT_SUB : IC_COL_TEXT;
@@ -268,7 +285,7 @@ static void arrow(uint32_t x, int up, int on)
 static void bottom(const struct ui_view *v)
 {
     const int any = v->status == UI_OK && v->n;
-    ic_gfx_fill(UI_LIST_X, UI_ROW_Y + UI_ROW_H * UI_ROWS, 480u - UI_LIST_X,
+    ic_gfx_fill(UI_LIST_X, UI_ROW_Y + UI_ROW_H * UI_ROWS, IC_SCREEN_W - UI_LIST_X,
                 UI_TOP + UI_H - (UI_ROW_Y + UI_ROW_H * UI_ROWS), IC_COL_BG);
     ic_ui_button(UI_DETAIL_X, UI_BOT_Y, UI_DETAIL_W, UI_BOT_H, IC_BTN_DARK, any ? IC_STATE_NORMAL : IC_STATE_OFF, 0, 0);
     ic_gfx_text(UI_DETAIL_X + 9u, UI_BOT_Y + 5u, "DETAIL", 2, any ? IC_COL_TEXT : IC_COL_TEXT_OFF);
@@ -283,8 +300,8 @@ static void bottom(const struct ui_view *v)
 static void detail(const struct ui_view *v)
 {
     ic_ui_panel();
-    ic_gfx_fill(0, 0, 480, 24, IC_COL_TITLE_BG);
-    ic_gfx_fill(0, 23, 480, 1, IC_COL_FRAME);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, 24, IC_COL_TITLE_BG);
+    ic_gfx_fill(0, 23, IC_SCREEN_W, 1, IC_COL_FRAME);
     ic_gfx_text(205, 5, "DETAIL", 2, IC_COL_TEXT);
     if (v->status != UI_OK || !v->n) {
         ic_ui_side_buttons(0, 0, 1);
@@ -352,7 +369,7 @@ void ui_draw(const struct ui_view *v, const struct ui_echo *e, int running, uint
             seen_page = 2u;
             seen_echo = e->gen;
             freq_list(e);
-            ic_overlay_window(0, 272);
+            ic_overlay_window(0, IC_SCREEN_H);
             ic_overlay_show(1);
             shown = 1;
             meteor_draws++;
@@ -365,7 +382,7 @@ void ui_draw(const struct ui_view *v, const struct ui_echo *e, int running, uint
             seen_page = 1u;
             seen_gen = v->gen;
             detail(v);
-            ic_overlay_window(0, 272);
+            ic_overlay_window(0, IC_SCREEN_H);
             ic_overlay_show(1);
             shown = 1;
             meteor_draws++;
@@ -435,7 +452,7 @@ int ui_hit(uint32_t x, uint32_t y, uint32_t *row_out, uint32_t echo_page)
             return UI_HIT_DETAIL;
         if (x >= UI_UP_X - 2u && x < UI_UP_X + UI_ARROW_W + 2u)
             return UI_HIT_UP;
-        if (x >= UI_DOWN_X - 2u && x < 480u)
+        if (x >= UI_DOWN_X - 2u && x < IC_SCREEN_W)
             return UI_HIT_DOWN;
     }
     return UI_HIT_NONE;

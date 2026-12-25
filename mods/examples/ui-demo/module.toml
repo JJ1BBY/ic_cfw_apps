@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.ui-demo"
 name = "画面の部品の見本（ガイドライン）"
 short = "UIDEMO"

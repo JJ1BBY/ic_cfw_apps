@@ -1,13 +1,13 @@
 [module]
-models = ["ic705", "ic7300"]   # a file for each ([build] one_file = false)
+models = ["ic705", "ic7300", "ic9700"]   # a file for each ([build] one_file = false)
 id = "org.ic705cleanroom.ft8"
 name = "FT8（開発中）"
 short = "FT8"
 version = "0.0.1"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "受信の音から FT8 を復号し、画面の下の帯（GR3 の重ね合わせ）とログに出す。試験の送信（tx_test、既定は切）は、ボイス送信のメモリーを使って自由文 IC705 TX TEST を送る。送信の周波数には触れない。コールサイン・グリッド・世界時との差・送信の音の周波数・送り直しの回数・送信の回数の上限・ログ・プリセット・始めのモードは、本体の板の [SET] でも変えられる（SD カードの IC-705 フォルダーの FT8.SET に保存し、ここの値より優先）。SD カードに IC-705\\FT8\\CTY.BIN（tools/ft8cty/make.py が cty.dat から作る）があれば、CQ の行の右に国名を出す。"
-sdk = ">=0.2, <0.3"
+description = "受信の音から FT8 を復号し、画面の下の帯（GR3 の重ね合わせ）とログに出す。試験の送信（tx_test、既定は切）は、ボイス送信のメモリーを使って自由文 CFW TX TEST を送る。送信の周波数には触れない（送信が受信と別のバンドで出るとき、出る周波数が分からないときは送らない）。実機に書き込んで送信の機能を使うには、無線局の変更申請が要る。コールサイン・グリッド・世界時との差・送信の音の周波数・送り直しの回数・送信の回数の上限・ログ・プリセット・始めのモードは、本体の板の [SET] でも変えられる（SD カードの IC-705 フォルダーの FT8.SET に保存し、ここの値より優先）。SD カードに IC-705\\FT8\\CTY.BIN（tools/ft8cty/make.py が cty.dat から作る）があれば、CQ の行の右に国名を出す。"
+sdk = ">=0.2.3, <0.3"
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -78,7 +78,7 @@ default = false
 key = "tx_test"
 build_only = true
 type = "bool"
-label = "試験の送信（秒 0 と 30 の区切りで IC705 TX TEST を送る）"
+label = "試験の送信（使うには無線局の変更申請が要る。秒 0 と 30 の区切りで CFW TX TEST を送る）"
 default = false
 
 [[settings]]
@@ -102,7 +102,7 @@ max = 2500
 key = "qso"
 build_only = true
 type = "bool"
-label = "交信の自動の流れ（CQ を出し、返信した局とレポート・RR73 を交わす）"
+label = "交信の自動の流れ（使うには無線局の変更申請が要る。CQ を出し、返信した局とレポート・RR73 を交わす）"
 default = false
 
 [[settings]]

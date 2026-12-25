@@ -366,6 +366,23 @@ def sheet(path: Path, zoom=3):
 OFL = Path(__file__).resolve().parents[2] / "mods" / "mahjong" / "fonts" / "OFL-NotoSansJP.txt"
 
 
+# the owner, 2026-12-25: whoever transmits with it files the change application
+SENDING = """
+Your station licence (Japan): to write this firmware to a real radio and use an
+application that can transmit, as this one can, your radio station needs the change
+application (musenkyoku no henko shinsei) first. Each user files it for their own radio.
+
+After your own riichi the drawn tile is discarded by itself, also at a table over the air
+(then the radio transmits by itself, until the hand ends). It stops and asks when you can
+win or make a closed kan. Touch [AUTO: ON] to turn it off for the hand and discard by
+yourself (touch again: on). The next riichi has it on again.
+
+The table over the air (DV, FM, FT4) sends only while the radio would transmit on the
+frequency it receives on: not in split, duplex or a satellite mode. The table's screen
+then says "CANNOT SEND: TX IS NOT ON THE RX FREQUENCY (SPLIT, DUP)".
+IC-9700: turn dualwatch (on in a new radio) and the satellite mode off first; with either
+on it does not send. The game never changes these settings.
+"""
 # The FM path's frequencies, from Japan's band plan only (the owner's
 # information of 2026-12-20). The module never sets the frequency.
 FREQ_JP = """
@@ -387,10 +404,10 @@ FM path (1200 bps AFSK) - frequencies: JAPAN'S BAND PLAN ONLY
 
 def readme() -> bytes:
     """MJREADME.TXT for the card, next to MJTILES.BIN: what the files are, and the font's license."""
-    head = ("MAHJONG module files in C:\\IC-705\\\r\n"
+    head = ("MAHJONG module files, in the card's folder IC-705, IC-7300 or IC-9700 (the radio's name)\r\n"
             "  MJTILES.BIN  tile pictures (design A) and half-width katakana, made by tools/mahjong/tiles.py\r\n"
             "  MJSAVE.BIN   the game in progress;  MJHISC.BIN  the top 10;  MAHJONG.SET  the rules\r\n"
-            + FREQ_JP.replace("\n", "\r\n") + "\r\n"
+            + SENDING.replace("\n", "\r\n") + FREQ_JP.replace("\n", "\r\n") + "\r\n"
             "The font license below is mods/mahjong/fonts/OFL-NotoSansJP.txt in the source.\r\n\r\n")
     return head.encode("ascii") + OFL.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n").encode("ascii")
 

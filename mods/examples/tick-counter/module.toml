@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.tick-counter"
 name = "周期の回数を数える（見本）"
 version = "0.1.0"

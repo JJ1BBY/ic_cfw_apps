@@ -108,3 +108,8 @@
 103 ic_part_load
 104 ic_part_unload
 105 ic_part_fn
+106 ic_radio_info
+107 ic_tx_frequency_hz
+108 ic_ui_two_bands
+109 ic_ui_band_notice
+110 ic_my_position

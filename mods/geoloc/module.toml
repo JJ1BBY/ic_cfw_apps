@@ -1,4 +1,5 @@
 [module]
+models = ["ic705", "ic9700"]
 id = "org.ic705cleanroom.geoloc"
 name = "位置表示"
 short = "GEOLOC"                 # the settings file C:\IC-705\GEOLOC.SET
@@ -6,7 +7,7 @@ version = "0.1.0"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
 description = "SD カードの IC-705\\GEO にある市区町村・町丁・SOTA-POTA 区域の表（tools/geodata/README.md）から、位置を引いて全画面に表示する。位置は SD の設定ファイル GEOLOC.SET（前の GEOLOC.CFG は初回に 1 回だけ移す）、なければ module.toml の値。画面はランチャー（GEOLOC）か開くキー（既定 MSCOPE）で開き、EXIT か同じキーで閉じる。本体 EEPROM には書かない。"
-sdk = ">=0.2, <0.3"
+sdk = ">=0.2.2, <0.3"
 
 [firmware]
 supports = ["705-1.40-J"]
@@ -29,7 +30,9 @@ code_bytes = 32768
 ram_bytes = 24576
 
 [permissions]
-list = ["sd", "ui.draw", "ui.input", "thread", "heap", "fpu", "libc", "log", "gps.read", "settings"]
+list = ["sd", "ui.draw", "ui.input", "thread", "heap", "fpu", "libc", "log", "settings", "radio.read"]
+# the GPS where the radio has one: without it the point is the settings' (lat, lon) or the entry screen's
+optional = ["gps.read"]
 
 [[settings]]
 key = "lat"

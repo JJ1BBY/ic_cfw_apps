@@ -9,6 +9,7 @@
 #define SLOTS_MAX 6u                        /* tiles kept for moving around (one is enough to draw) */
 #define LABELS 48u
 #define NAME_MAX 60u
+enum { SCR_W = (int)IC_SCREEN_W, SCR_H = (int)IC_SCREEN_H };   /* signed: compared with places off the screen */
 static const char path[] = "C:\\IC-705\\APRS\\MAP.BIN";
 
 static struct map_head head;
@@ -125,9 +126,9 @@ static void line(void *ctx, int x0, int y0, int x1, int y1, uint32_t cls)
     if (cls >= MAP_C_PRIMARY) {             /* wider: a second line beside it */
         int dx = x1 - x0, dy = y1 - y0;
         if ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy))
-            ic_gfx_line(x0, y0 + 1 < 272 ? y0 + 1 : y0, x1, y1 + 1 < 272 ? y1 + 1 : y1, c);
+            ic_gfx_line(x0, y0 + 1 < SCR_H ? y0 + 1 : y0, x1, y1 + 1 < SCR_H ? y1 + 1 : y1, c);
         else
-            ic_gfx_line(x0 + 1 < 480 ? x0 + 1 : x0, y0, x1 + 1 < 480 ? x1 + 1 : x1, y1, c);
+            ic_gfx_line(x0 + 1 < SCR_W ? x0 + 1 : x0, y0, x1 + 1 < SCR_W ? x1 + 1 : x1, y1, c);
     }
 }
 
@@ -193,11 +194,11 @@ static int big_ok(void)
     return labels && taken;
 }
 #endif
-static int32_t area_w = 480;
+static int32_t area_w = SCR_W;
 
 int mapv_free(int x0, int y0, int x1, int y1)
 {
-    if (x0 < 0 || y0 < 0 || x1 >= area_w || y1 >= 272)
+    if (x0 < 0 || y0 < 0 || x1 >= area_w || y1 >= SCR_H)
         return 0;
     for (uint32_t i = 0; i < ntaken; i++)
         if (x0 < taken[i].x1 + 2 && taken[i].x0 < x1 + 2 && y0 < taken[i].y1 + 2 && taken[i].y0 < y1 + 2)
@@ -228,7 +229,7 @@ static void place(void)
 {
     for (uint32_t i = 0; i < nlabels; i++) {
         const struct label *l = &labels[i];
-        if (l->x < 1 || l->y < 1 || l->x + 1 >= area_w || l->y + 1 >= 272 || !mapv_free(l->x - 1, l->y - 1, l->x + 1, l->y + 1))
+        if (l->x < 1 || l->y < 1 || l->x + 1 >= area_w || l->y + 1 >= SCR_H || !mapv_free(l->x - 1, l->y - 1, l->x + 1, l->y + 1))
             continue;
         ic_gfx_fill((uint32_t)(l->x - 1), (uint32_t)(l->y - 1), 3, 3, colour_of(l->cls));
         mapv_take(l->x - 1, l->y - 1, l->x + 1, l->y + 1);
@@ -274,8 +275,8 @@ int mapv_draw(struct map_view *v, int kanji, void (*marks)(const struct map_view
     area_w = v->w;
     v->cos_q14 = map_cos_q14(v->lat);
     ui_rec_reset();
-    ic_overlay_window(0, 272);
-    ic_gfx_fill(0, 0, 480, 272, IC_COL_BG);
+    ic_overlay_window(0, IC_SCREEN_H);
+    ic_gfx_fill(0, 0, IC_SCREEN_W, IC_SCREEN_H, IC_COL_BG);
     ic_overlay_show(1);
     uint32_t level, px;
     map_zoom(&head, v->z, &level, &px);
@@ -328,7 +329,7 @@ int mapv_draw(struct map_view *v, int kanji, void (*marks)(const struct map_view
     const uint32_t cw = ic_gfx_text_width(credit, 1), cx = (uint32_t)area_w - 6u - cw;
     ic_gfx_fill(cx - 3u, 258, cw + 6u, 14, 0xC0000000u);
     ic_gfx_text(cx, 261, credit, 1, 0xFFC8C8C8u);
-    mapv_take((int)cx - 3, 258, (int)(cx + cw + 2u), 271);
+    mapv_take((int)cx - 3, 258, (int)(cx + cw + 2u), SCR_H - 1);
     if (aprs_map_abort)
         aprs_map_stopped++;
     if (marks && !aprs_map_abort)

@@ -1,13 +1,13 @@
 [module]
-models = ["ic705", "ic7300"]   # one file for both; no GPS on the IC-7300: lat / lon
+models = ["ic705", "ic7300", "ic9700"]   # one file for both; no GPS on the IC-7300: lat / lon
 id = "org.ic705cleanroom.meteor"
 name = "METEOR（流星群）"
 short = "METEOR"                  # the settings file C:\IC-705\METEOR.SET
 version = "0.1.0"
 authors = ["ic705-cleanroom contributors"]
 license = "MIT"
-description = "流星群の極大を時刻の順に、画面の下の 120 px に出す。開くと一番近い未来の極大を選び、[▲] で過去へ、[▼] で未来へ。各行：極大の現地の日時、群の記号（* は昼間群）、強さ（カナダのレーダーの数を ZHR に近い大きさにしたもの。分からなければ ?）、その場所での極大の時刻の放射点の高度、昼（D）・薄明（T）・夜（N）。左は空の図（極大の時刻の放射点と太陽。触ると今の空）。[DETAIL] で 24 時間の放射点の高度のグラフと一番高い時刻。SD カードの IC-705\\METEOR\\SHOWERS.BIN（tools/meteor/showersbin.py が作る。データは IAU MDC と NASA MEO Report 13）を読む。位置は GPS、なければ設定の lat / lon。左の図を 3 回目に触ると ECHO（流星エコーの数え）：周波数の一覧（福井のビーコン 53.755・53.750、MSK144 の 6 m 50.260・10 m 28.145、NCDXF 28.200。SD カードの IC-705\\METEOR\\FREQS.TXT で替えられる）から選ぶと本体の周波数・バンド・モードを合わせ、ビーコンの音（TONE）か通過帯の中の信号（WIDE：MSK144 など）が雑音より強くなった回数を数え、SD カードの IC-705\\METEOR\\ECHO.CSV に 1 回ごと（E）と 10 分ごと（C）の行を書く。帯の右上に PING。送信はしない（送信の範囲には触れない）。"
-sdk = ">=0.2, <0.3"
+description = "流星群の極大を時刻の順に、画面の下の 120 px に出す。開くと一番近い未来の極大を選び、[▲] で過去へ、[▼] で未来へ。各行：極大の現地の日時、群の記号（* は昼間群）、強さ（カナダのレーダーの数を ZHR に近い大きさにしたもの。分からなければ ?）、その場所での極大の時刻の放射点の高度、昼（D）・薄明（T）・夜（N）。左は空の図（極大の時刻の放射点と太陽。触ると今の空）。[DETAIL] で 24 時間の放射点の高度のグラフと一番高い時刻。SD カードの IC-705\\METEOR\\SHOWERS.BIN（tools/meteor/showersbin.py が作る。データは IAU MDC と NASA MEO Report 13）を読む。位置は GPS、なければ設定の lat / lon。左の図を 3 回目に触ると ECHO（流星エコーの数え）：周波数の一覧（福井のビーコン 53.755・53.750、MSK144 の 6 m 50.260・10 m 28.145・2 m 144.440（国内の局の使い方）、NCDXF 28.200。そのうち本体が受けられるもの。SD カードの IC-705\\METEOR\\FREQS.TXT で替えられる）から選ぶと本体の周波数・バンド・モードを合わせ、ビーコンの音（TONE）か通過帯の中の信号（WIDE：MSK144 など）が雑音より強くなった回数を数え、SD カードの IC-705\\METEOR\\ECHO.CSV に 1 回ごと（E）と 10 分ごと（C）の行を書く。帯の右上に PING。送信はしない（送信の範囲には触れない）。"
+sdk = ">=0.2.2, <0.3"
 
 [firmware]
 supports = ["705-1.40-J"]

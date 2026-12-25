@@ -10,7 +10,8 @@
 #include <stdint.h>
 #include "mj.h"
 
-#define MJN_VERSION 1
+#define MJN_VERSION 2   /* 2: every station carries its own tag next to its call sign (stations with the same call) */
+#define MJN_TAG 0x7FFFu   /* a tag: 15 bits, 3 characters on the air, never 0 */
 #define MJN_MAXLINE 200   /* the longest line (a hand start with the wall seeds, rules and chain) */
 #define MJN_CALL 8        /* characters of a callsign */
 
@@ -24,6 +25,9 @@ typedef struct {
     /* 1 while another station's DV signal is being received or this station sends voice:
      * every time limit stands still meanwhile (the plan's 5.10) */
     int (*air_busy)(void *ctx);
+    /* how the last line taken by send went: 0 still waits or is on the air, 1 sent, -1 the radio
+     * refused it (0 pointer: not known, taken as sent). Only the chat asks (mj_chat.h) */
+    int (*tx_result)(void *ctx);
     void *ctx;
 } mjn_link;
 
@@ -81,6 +85,7 @@ typedef struct {
     uint8_t seat;                      /* my seat, 0xFF for an onlooker */
     uint16_t table;                    /* 10 bits */
     char call[4][MJN_CALL + 1];        /* the table's callsigns in table-message order */
+    uint16_t tag[4];                   /* and their tags: a station is its call sign and its tag */
     uint8_t ncall;
     uint8_t rnd[16];                   /* my 128-bit random */
     uint8_t rands[4][16], commit[4][17];
@@ -106,6 +111,7 @@ typedef struct {
     uint8_t cpu;                       /* seats without a station: the CPU plays them all game */
     uint8_t refused;                   /* a guest: the table began without it */
     char req_call[MJN_CALL + 1];       /* the host: the last station that asked to join */
+    uint16_t req_tag;
     uint32_t req_at, n_req;                    /* seats that said they stopped (X): the CPU takes them at their next turn */
     uint8_t hold;                      /* the application: the person looks at a result (the hand start waits up to 8 s) */
     uint32_t heard[4];                 /* clk when a line from each station (by its who) was last heard */
@@ -131,6 +137,7 @@ typedef struct {
     /* counters (tests, the screen) */
     uint32_t n_rx, n_bad_crc, n_tx, n_resend, n_dup, n_chain_bad, n_auto, n_q, n_resync, n_err;
     uint32_t n_nudge, n_subst, n_back, n_lost, n_x, n_wrong_line;
+    struct mjc *chat;                  /* the chat (mj_chat.h), 0: none */
 } mjn;
 
 void mjn_rules_pack(const mj_rules *r, uint8_t out[29]);

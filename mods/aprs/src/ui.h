@@ -46,6 +46,7 @@
 #define UI_DETAIL_X 4u
 #define UI_DETAIL_W 88u
 #define UI_FREQ_X 100u                      /* "144.660", 7 characters */
+#define UI_FREQ4_X 95u                      /* "1294.000", 8 characters: 94 px between the two buttons */
 #define UI_MAP_X 192u                       /* [MAP]: the full-screen map */
 #define UI_MAP_W 64u
 #define UI_TX_X 260u                        /* [TX]: the APRS TX page (grey letters: off, orange: on, red: sending) */
@@ -119,6 +120,8 @@ struct ui_state {
     /* sending (aprs_send.h) */
     uint32_t tx_on, tx_ready, tx_step, tx_why, tx_sent, tx_locked;
     uint32_t tx_hz;                         /* the frequency beacons go out on (the first APRS frequency) */
+    uint32_t txf_hz;                        /* on it: where the radio would transmit now (ic_tx_frequency_hz; 0 = not
+                                             * known) */
 #ifdef IC_CFG_MSG
     uint32_t msg_unread;                    /* messages to us not read yet (aprs_msgio.h) */
 #endif

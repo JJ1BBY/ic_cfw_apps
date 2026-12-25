@@ -605,7 +605,7 @@ void on_flip(const uint32_t *next)
     const uint16_t *fb = (const uint16_t *)*next;
     const uint16_t bg = ic_screen_background(fb);   /* black, or a blue display type */
     uint32_t busy = 0;
-    for (uint32_t y = UI_TOP + 4u; y < 272u && !busy; y += 24u)
+    for (uint32_t y = UI_TOP + 4u; y < IC_SCREEN_H && !busy; y += 24u)
         busy = (uint32_t)ic_screen_row_drawn(fb, y, bg);
     acars_hidden = busy;
 }

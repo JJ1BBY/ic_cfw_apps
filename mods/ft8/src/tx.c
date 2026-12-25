@@ -18,6 +18,8 @@
 #include <string.h>
 #include <math.h>
 #include "ic705.h"
+#include "ic705_band.h"
+#include "ic705_radio.h"
 #include "ft8/constants.h"
 #include "ft8/encode.h"
 #include "ft8/message.h"
@@ -44,8 +46,11 @@ static volatile uint32_t pend_valid, pend_parity;
 static volatile uint32_t last_mark, last_parity, have_mark;
 static float phase;
 
-#define NEED_BYTES (14u * FS * 2u)                 /* 14 s of 16-bit samples */
-#define MAKE_BYTES (29u * FS)                       /* 14.5 s */
+/* The voice TX files' own rate, 16-bit samples (the IC-9700's is 16000). Not FS, the rate of the sound we
+ * make (audio.tx: 8 kHz on every radio). */
+#define VOICE_RATE ic_voice_tx_wav_rate()
+#define NEED_BYTES (14u * VOICE_RATE * 2u)         /* 14 s of one channel */
+#define MAKE_BYTES (29u * VOICE_RATE)              /* 14.5 s of one channel, which is what we write */
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
@@ -63,7 +68,7 @@ static volatile uint8_t near_busy[2];
 
 static void set_channel(char *path, int ch) { path[sizeof vpath - 6] = (char)('0' + ch); }
 
-/* bytes of audio data of a voice TX file, -1 = no file, -2 = it could not be
+/* bytes of audio data of one channel of a voice TX file, -1 = no file, -2 = it could not be
  * opened for another reason (it may be there: never treat it as missing) */
 #define NO_FILE (-5)        /* the firmware's "no such file" (seen in the emulator, 2026-12-14) */
 
@@ -79,7 +84,8 @@ static int32_t wav_data(const char *path)
     ic_file_close(f);
     if (n != (int)sizeof h)
         return 0;
-    return (int32_t)((uint32_t)h[40] | (uint32_t)h[41] << 8 | (uint32_t)h[42] << 16 | (uint32_t)h[43] << 24);
+    const uint32_t n40 = (uint32_t)h[40] | (uint32_t)h[41] << 8 | (uint32_t)h[42] << 16 | (uint32_t)h[43] << 24;
+    return (int32_t)(h[22] == 2u ? n40 / 2u : n40);     /* two channels: the IC-9700 takes them too */
 }
 
 #define BUF_BYTES 2048u
@@ -124,13 +130,15 @@ static int write_silence(const char *path)
 {
     static const uint8_t head[44] = {
         'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 1,0,
-        0x40,0x1F,0,0, 0x80,0x3E,0,0, 2,0, 16,0, 'd','a','t','a', 0,0,0,0 };
+        0,0,0,0, 0,0,0,0, 2,0, 16,0, 'd','a','t','a', 0,0,0,0 };
     uint8_t h[44];
     if (!buf)
         return 0;
     for (int i = 0; i < 44; i++)
         h[i] = head[i];
     put32(h + 4, 36u + MAKE_BYTES);
+    put32(h + 24, VOICE_RATE);
+    put32(h + 28, VOICE_RATE * 2u);
     put32(h + 40, MAKE_BYTES);
     int f = ic_file_open(path, 1);
     if (f < 0)
@@ -197,6 +205,10 @@ static void restore(void)
 static int ensure_voice_file(void)
 {
     restore();
+    if (!VOICE_RATE) {
+        ic_log("ft8.no_voice_files");           /* a radio without voice memories */
+        return 0;
+    }
     set_channel(vpath, IC_CFG_TX_CHANNEL);
     int32_t data = wav_data(vpath);
     ic_log_u32("ft8.voice_file_bytes", (uint32_t)data);
@@ -219,6 +231,9 @@ static int ensure_voice_file(void)
         return 0;
     }
     ic_file_delete(vpath);
+    if (data >= 0)
+        rescan(IC_CFG_TX_CHANNEL, 1);                  /* seen empty first (as libs/afsk): else the user's "recorded" is
+                                                        * taken for ours, and we are "ready" while the radio still reads */
     int ok = write_silence(vpath);
     ic_log_u32("ft8.voice_file_created", (uint32_t)ok);
     if (!ok)
@@ -355,8 +370,65 @@ void on_tx(int16_t *s)
         s[i] = (ft8_rx_samples() - tx_mark < tx_begin) ? 0 : next_sample();
 }
 
+/* Where a transmission started now would go out: not known, or in another band than the one we hear
+ * (a satellite mode, a split or duplex across bands): then nothing is sent. A split inside the band is the
+ * user's. This says nothing about where the radio may transmit: its own judgement alone decides that. */
+static uint32_t tx_dial;                    /* the dial frequency the last transmission went out on */
+static int tx_elsewhere(void)
+{
+    const uint32_t t = ic_tx_frequency_hz();
+    if (!t || ic_band(t) != ic_band(ic_frequency_hz()))
+        return 1;
+    tx_dial = t;
+    return 0;
+}
+
+uint32_t ft8_tx_dial(void)
+{
+    return tx_dial;
+}
+
+/* Why the last transmission asked for was not sent, or was cut off: for the panel. 0: it was sent */
+#define WHY_UNKNOWN 1
+#define WHY_OTHER_BAND 2
+static volatile int tx_why;
+static void set_why(int why)
+{
+    if (why == tx_why)
+        return;
+    tx_why = why;
+    ft8_ui_dirty();
+}
+
+/* The radio may not transmit now (the IC-9700's DD mode, a frequency it does not send on): what is queued is asked
+ * for again in every slot of ours, and the panel shows why it is not sent in place of "NEXT:" */
+int ft8_tx_inhibited(void)
+{
+    return !tx_active && tx_why == IC_TX_E_INHIBIT;
+}
+
+const char *ft8_tx_why(void)                 /* at most 240 dots wide (ic_text cuts the rest); "" none */
+{
+    switch (tx_why) {
+    case 0:               return "";
+    case WHY_UNKNOWN:     return "NOT SENT: FREQ UNKNOWN";
+    case WHY_OTHER_BAND:  return "NOT SENT: OTHER BAND";
+    case IC_TX_E_INHIBIT: return ic_ui_two_bands() ? "NOT SENT: DUALWATCH/SAT" : "NOT SENT: TX INHIBITED";
+    case IC_TX_E_BUSY:    return "NOT SENT: CHANNEL BUSY";
+    case IC_TX_E_OTHER:   return "NOT SENT: RADIO SENDING";
+    default:              return "NOT SENT";
+    }
+}
+
 static void begin(uint32_t mark, uint32_t late)
 {
+    if (tx_elsewhere()) {
+        const uint32_t t = ic_tx_frequency_hz();
+        ic_log_u32("ft8.tx_elsewhere", t);
+        ft8_tx_cancel();                     /* the QSO too: it would only ask again */
+        set_why(t ? WHY_OTHER_BAND : WHY_UNKNOWN);
+        return;
+    }
     memcpy(tones, pend_tones, sizeof tones);
     strcpy(cur_text, pend_text);
     pend_valid = 0;
@@ -373,8 +445,12 @@ static void begin(uint32_t mark, uint32_t late)
     int h = ic_tx_request(&r);
     if (h <= 0) {
         ic_log_u32("ft8.tx_refused", (uint32_t)h);
+        if (h == IC_TX_E_INHIBIT && ic_ui_two_bands())
+            ft8_tx_cancel();                 /* refused for as long as both bands are shown */
+        set_why(h);
         return;
     }
+    set_why(0);
     tx_handle = h;
     ending = 0;
     tx_active = 1;
@@ -422,6 +498,8 @@ void ft8_tx_tick(void)
             ic_log_u32("ft8.tx_end", tx_n);
             if (st != IC_TX_DONE)
                 ic_log_u32("ft8.tx_state", (uint32_t)st);
+            if (st < 0)
+                set_why(st);
         }
     }
     /* queued just after the boundary: start late, up to 1.5 s */
@@ -433,6 +511,12 @@ void ft8_tx_tick(void)
 int ft8_tx_active(void)
 {
     return (int)tx_active;
+}
+
+/* on the air: not while the SDK waits for the channel (it may give up: then nothing is sent) */
+int ft8_tx_on_air(void)
+{
+    return tx_active && ic_tx_state_of(tx_handle) == IC_TX_ON;
 }
 
 int ft8_tx_enabled(void)
@@ -463,6 +547,7 @@ void ft8_tx_cancel(void)
     if (!IC_CFG_QSO)
         tx_ready = 0;
     ft8_qso_stop();
+    set_why(0);
     ic_log("ft8.tx_cancelled");
 }
 
