@@ -1236,6 +1236,104 @@ int ic_file_seek(int handle, uint32_t offset)
     return r ? (r < 0 ? r : -r) : (int)pos;
 }
 
+#ifdef IC_FS_DIR_OPEN
+/* The radio's own folder on the card, one file at a time, with the requests the firmware's own list makes (profile [fs]
+ * dir_open, dir_read, dir_close: 6, 9, 7). On a thread, as the file functions.
+ * An entry's record: the name's buffer and its room are given, and the place in the folder (0, then `next`). A long
+ * name comes as a record of its own (kind 3), followed by its file's (kind 1, the 8.3 name). */
+struct dirent_rec {
+    uint32_t w0, w1;
+    char *name;
+    uint16_t room;                            /* in: the buffer's size; out: the name's length */
+    uint8_t kind, b15;
+    uint32_t w4, bytes, time[3], attr, w10, at, next, more[8];
+};
+static uint32_t dir_at;
+#ifdef IC_FU_IN_AREA                             /* only the updater reads a folder: beside it in the module area (split.py) */
+#define WITH_UPDATER __attribute__((section(".fu_text")))
+#define FOLDER_AT __attribute__((section(".fu_rodata")))
+#else
+#define WITH_UPDATER
+#define FOLDER_AT
+#endif
+#define IC_FS_DIR_END (-21)                    /* what the request gives after the last entry (all three radios, tried) */
+
+WITH_UPDATER int ic__dir_open(void)
+{
+    static const char folder[] FOLDER_AT =
+#ifdef IC_SD_ROOT
+        IC_SD_ROOT;
+#else
+        "C:\\IC-705\\";
+#endif
+    char path[sizeof folder];
+    uint32_t h = 0, work[64], n = sizeof folder - 2u;   /* without the last backslash */
+    for (uint32_t i = 0; i < 64u; i++)
+        work[i] = 0;
+    for (uint32_t i = 0; i < n; i++)
+        path[i] = folder[i];
+    path[n] = 0;
+    dir_at = 0;
+    int r = fs_call(IC_FS_DIR_OPEN, (uint32_t)path, (uint32_t)&h, (uint32_t)work, 0);
+    return r ? (r < 0 ? r : -r) : (int)h;
+}
+
+/* 1: a file: its name (the long one when it fits and is ASCII, else the 8.3 one) and length; 0: no more; < 0: failed */
+WITH_UPDATER int ic__dir_next(int h, char *name, uint32_t size, uint32_t *bytes)
+{
+    char buf[2][256];
+    int is_long = 0;
+    for (;;) {
+        struct dirent_rec e;
+        char *to = buf[is_long];
+        for (uint32_t i = 0; i < sizeof e / 4u; i++)
+            ((uint32_t *)&e)[i] = 0;
+        to[0] = 0;
+        e.name = to;
+        e.room = sizeof buf[0];
+        e.at = dir_at;
+        int r = fs_call(IC_FS_DIR_READ, (uint32_t)h, (uint32_t)&e, 0, 0);
+        if (r)
+            return r == IC_FS_DIR_END ? 0 : r < 0 ? r : -r;
+        dir_at = e.next;
+        if (!to[0])
+            return 0;
+        if (e.kind == 3u) {
+            is_long = 1;
+            continue;
+        }
+        if (e.kind != 1u) {                     /* a folder */
+            is_long = 0;
+            continue;
+        }
+        uint32_t n = 0;
+        const char *from = to;
+        if (is_long) {
+            for (n = 0; buf[0][n] >= ' ' && buf[0][n] < 0x7F; n++)
+                ;
+            if (!buf[0][n] && n < size)
+                from = buf[0];
+        }
+        for (n = 0; from[n] && n + 1u < size; n++)
+            name[n] = from[n];
+        name[n] = 0;
+        *bytes = e.bytes;
+        return 1;
+    }
+}
+
+WITH_UPDATER void ic__dir_close(int h) { fs_call(IC_FS_DIR_CLOSE, (uint32_t)h, 0, 0, 0); }
+
+/* request 10: make a folder (its whole path, the drive too) */
+WITH_UPDATER void ic__dir_make(const char *path)
+{
+    uint32_t work[64];
+    for (uint32_t i = 0; i < 64u; i++)
+        work[i] = 0;
+    fs_call(IC_FS_DIR_MAKE, (uint32_t)path, (uint32_t)work, 0, 0);
+}
+#endif
+
 static uint32_t *delete_work;                 /* the resident part's once a module is in (ic__module_begin) */
 
 int ic_file_delete(const char *path)
@@ -1685,9 +1783,7 @@ int ic_dial_delta(int which)
 
 /* ---- the SD loader: a module comes into RAM / is taken out ---- */
 void ic__overlay_reset(void);
-/* before a module's first ui.tick: what the resident part holds is set aside
- * (file work areas), and the heaps are marked to be given back later */
-void ic__module_begin(void)
+static void heaps_mark(void)
 {
 #if defined(IC_FS_OPEN) && defined(IC_HEAP_A_START)
     for (int i = 0; i < IC_FILES; i++)
@@ -1700,6 +1796,37 @@ void ic__module_begin(void)
     heap_mark[0] = ic__heap_next[0];
     heap_mark[1] = ic__heap_next[1];
 #endif
+}
+
+#ifdef IC_FW_UPDATE
+/* the updater's memory (loader.c fu_out): in = 1: the heaps marked before it takes from them; 0: as they were then */
+WITH_UPDATER void ic__fu_heap(int in)
+{
+    static uint32_t marked;
+    if (in && !marked)
+        heaps_mark();
+    else if (!in && marked) {
+        ic__heap_next[0] = heap_mark[0];
+        ic__heap_next[1] = heap_mark[1];
+    }
+    marked = (uint32_t)in;
+}
+
+/* this thread (ic_thread_start's number) is still in the function it was started with */
+WITH_UPDATER int ic__thread_busy(uint32_t id)
+{
+    for (uint32_t k = 0; k < ic__nthreads; k++)
+        if (ic__tslots[k].id == id && ic__tslots[k].state == 1)
+            return 1;
+    return 0;
+}
+#endif
+
+/* before a module's first ui.tick: what the resident part holds is set aside
+ * (file work areas), and the heaps are marked to be given back later */
+void ic__module_begin(void)
+{
+    heaps_mark();
 #ifdef IC_DIAL_MAIN_AT
     dial_seen = 0;                                   /* the steps turned before are not this module's */
 #endif

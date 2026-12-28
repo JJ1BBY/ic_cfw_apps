@@ -205,7 +205,7 @@ PROFILE_SECTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "net": (("socket", "close", "connect", "send", "recv", "setsockopt", "resolve", "address", "mode", "status"),
             ("refuse_own",)),
     "fs": (("create", "open", "close", "read", "write", "seek", "delete", "wait", "mode_write", "mode_read",
-            "mode_append", "wait_code"), ()),
+            "mode_append", "wait_code"), ("dir_open", "dir_read", "dir_close", "dir_make")),
     "borrow": ((), ("picture",)),
     "mode_button": (("from", "to", "face", "cover", "text", "hit", "close"), ()),
     "capture": (("buffer",), ()),
@@ -219,6 +219,26 @@ PROFILE_SECTIONS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "side_switch": (("power_port", "power_bit", "ms_counter", "hold_ms", "max_ms", "side_flag", "write_marker"),
                     ("marker_in_program", "marker_at", "done_flag", "rearm_gap_ms")),
     "update_guard": (("site", "error"), ("enabled",)),
+    "loader_keep": (("site", "jump"), ()),
+    "loader_write": (("enter", "program", "leave"), ()),
+    # the in-CFW firmware updater (core/src/fw_update.c): the side geometry and the stock SPIBSC functions.
+    "fw_update": (("side_a", "side_b", "side_cap", "fonts", "enter", "program", "leave", "erase",
+                   "display_site", "display_kick", "restart",
+                   "save_take", "save_give", "save_space", "save_start", "save_poll", "save_ext",
+                   "save_gather", "save_bytes"),
+                  # save_*: the firmware's own save of the settings to the card
+                  # fonts_flash: the shared fonts' flash offset (705); ch1_*: the 2nd flash's DV DSP/FPGA part (9700)
+                  # display_site, display_kick, restart: write mode, ended by a restart
+                  # few_kanji: the font lacks kanji the other texts use (core/src/fw_text.h)
+                  # in_module_area: its code is in the module area until the first app is read in (split.py)
+                  # from_card: after that it is read back from the card, MODS/FWUPDATE.BIN (sdk/src/loader.c fu_back)
+                  ("fonts_flash", "ch1_erase", "ch1_program", "few_kanji", "in_module_area", "from_card")),
+    # the plain DAT as fw_update.c reads it; offsets only, no firmware bytes.
+    # magic: the DAT's first word (other_magics: the other radios'); prog_head: bytes before the program's stream;
+    # region: the letter a DAT for this program's region has, at region_at or region_from_end bytes before the end;
+    # last_open: the newest stock version (x 100) that still takes a mod
+    "dat_update": (("hdr", "main_len", "magic", "other_magics", "prog_head"),
+                   ("region", "region_at", "region_from_end", "last_open", "part_len", "part_size", "sub0", "sub1")),
 }
 # sections with a shape of their own (checked below): the sites and hooks, the key tables, the list
 # of places ic_touch_inject may press
@@ -229,6 +249,7 @@ PROFILE_OTHER = ("sites", "hooks", "keys", "key_map", "mode_map", "touch_targets
 # items that come together or not at all
 PROFILE_TOGETHER = {
     "gps": [("valid", "select")],
+    "fs": [("dir_open", "dir_read", "dir_close", "dir_make")],
     "text": [("bind", "clear", "context", "layers", "layer", "heights_at", "surfaces_at")],
     "radio": [("power", "power_off")],
     "dial": [("pbt", "seen_pbt")],
@@ -362,6 +383,12 @@ def check_profile(data: dict, name: str = "profile") -> None:
         bad = [p for p in spec["permissions"] if p not in KNOWN_PERMISSIONS]
         if bad:
             raise HarnessError(f"{where}: unknown permissions {bad}")
+    lk0 = data.get("loader_keep")
+    if lk0 and lk0["site"] not in data["sites"]:
+        raise HarnessError(f"{name} [loader_keep] names the site {lk0['site']!r}, which [sites] does not have")
+    fs = data.get("fw_update", {}).get("display_site")
+    if fs is not None and fs not in sites:
+        raise HarnessError(f"{name} [fw_update] names the site {fs!r}, which [sites] does not have")
     ug = data.get("update_guard")
     if ug and ug["site"] not in sites:
         raise HarnessError(f"{name} [update_guard] names the site {ug['site']!r}, which [sites] does not have")
@@ -1257,8 +1284,78 @@ def update_guard_on(profile: Profile) -> bool:
 # a test build toward that release. One version for the whole set (the DAT and
 # the modules built with it), never one per module. set_cfw() before a build;
 # the stamp is then the one the DAT gets (write_outputs).
-_CFW: dict = {"rel": None, "stamp": None, "pin_log": False}
+_CFW: dict = {"rel": None, "stamp": None, "pin_log": False, "keep_loader": False, "loader_setup": None, "fw_update": False}
 CFW_REL = re.compile(r"[A-Z]{1,2}(\.[0-9]{2})?")
+
+
+
+def set_keep_loader(on: bool) -> None:
+    _CFW["keep_loader"] = bool(on)
+
+
+def loader_keep(profile: Profile) -> dict | None:
+    if not _CFW["keep_loader"]:
+        return None
+    if "loader_keep" not in profile.data:
+        raise HarnessError(f"--keep-loader: the profile {profile.id} has no [loader_keep]")
+    return profile.data["loader_keep"]
+
+
+def set_loader_setup(dat: bytes | None) -> None:
+    if dat is None:
+        _CFW["loader_setup"] = None
+        return
+    import struct
+    from . import sideloader as L
+    model, old = L.loader_of(dat)
+    new, ld = L.patch(old, model), L.LOADERS[model]
+    code = new[L.PAYLOAD_AT:L.STAGE2].rstrip(b"\xff")
+    code += b"\xff" * (-len(code) % 4)
+    want = bytearray(old)
+    want[L.PAYLOAD_AT:L.PAYLOAD_AT + len(code)] = code
+    struct.pack_into("<III", want, ld.jump, L.JUMP_NEXT, ld.entry, L.FLASH + L.PAYLOAD_AT)
+    if bytes(want) != new:
+        raise HarnessError("--loader-setup: the loader's change is not the one core/src/loader_write.c makes")
+    _CFW["loader_setup"] = {"model": model, "jump": ld.jump, "code": code, "sha256": ld.sha256}
+
+
+def loader_setup(profile: Profile) -> dict | None:
+    s = _CFW["loader_setup"]
+    if not s:
+        return None
+    if "loader_write" not in profile.data or model_of(profile).id != s["model"]:
+        raise HarnessError(f"--loader-setup: the profile {profile.id} has no [loader_write], or the DAT is another radio's")
+    if not _CFW["keep_loader"]:
+        raise HarnessError("--loader-setup needs --keep-loader: the mod's own update would erase the loader again")
+    return {**s, **profile.data["loader_write"]}
+
+
+def set_fw_update(on: bool) -> None:
+    _CFW["fw_update"] = bool(on)
+
+
+def fw_update(profile: Profile) -> dict | None:
+    """The profile's [fw_update] merged with [dat_update] when the build is to have the updater, else None."""
+    if not _CFW["fw_update"]:
+        return None
+    for sec in ("fw_update", "dat_update", "side_switch"):
+        if sec not in profile.data:
+            raise HarnessError(f"--fw-update: the profile {profile.id} has no [{sec}]")
+    if "dir_open" not in profile.data["fs"]:
+        raise HarnessError(f"--fw-update: the profile {profile.id} has no [fs] dir_open")
+    if "loader_write" in profile.data and not _CFW["loader_setup"]:
+        raise HarnessError("--fw-update needs --loader-setup --keep-loader on this radio: without the side switch in the "
+                           "loader, a written side that takes no mod could not be left again")
+    du = profile.data["dat_update"]
+    from .sideloader import TAKES_A_MOD
+    if "loader_write" in profile.data and du.get("last_open") != round(100 * float(TAKES_A_MOD[model_of(profile).id])):
+        raise HarnessError(f"{profile.id} [dat_update]: last_open is not the loader's (sideloader.py TAKES_A_MOD)")
+    if ("region" in du) != (("region_at" in du) + ("region_from_end" in du) == 1):
+        raise HarnessError(f"{profile.id} [dat_update]: region needs one of region_at and region_from_end")
+    fu = profile.data["fw_update"]
+    if bool(fu.get("from_card")) != bool(fu.get("in_module_area") and _CFW["loader_setup"]):
+        raise HarnessError(f"{profile.id} [fw_update]: from_card goes with in_module_area and --loader-setup, and they with it")
+    return {**fu, "dat_update": profile.data["dat_update"]}
 
 
 def stock_version(profile: Profile) -> str:
@@ -1379,6 +1476,8 @@ def core_defines(profile: Profile) -> list[str]:
         f = profile.data["fs"]
         out += [f"-DIC_FS_{k.upper()}={f[k]:#x}u" for k in
                 ("create", "open", "close", "read", "write", "seek", "delete", "wait", "mode_write", "mode_read", "mode_append", "wait_code")]
+        if "dir_open" in f and fw_update(profile):
+            out += [f"-DIC_FS_{k.upper()}={f[k]:#x}u" for k in ("dir_open", "dir_read", "dir_close", "dir_make")]
     if "net" in profile.data:
         n = profile.data["net"]
         kind = model_of(profile).need("net")
@@ -1552,6 +1651,38 @@ def core_defines(profile: Profile) -> list[str]:
         if not pl or "side_switch" not in profile.data:
             raise HarnessError("--pin-log needs the profile's [pin_log] and [side_switch]")
         out += ["-DIC_PIN_LOG=1", f"-DIC_PIN_LOG_WATCH={pl['watch']:#x}u", f"-DIC_PIN_LOG_MS={pl['span_ms']}u"]
+    lk = loader_keep(profile)
+    if lk:
+        out += [f"-DIC_LK_JUMP={lk['jump']:#x}u", f"-DIC_LK_ORIGINAL={profile.data['sites'][lk['site']]['original']:#x}u"]
+    lw = loader_setup(profile)
+    if lw:
+        out += ["-DIC_LOADER_SETUP=1", f"-DIC_LW_JUMP={lw['jump']:#x}u", *[f"-DIC_LW_{k.upper()}={lw[k]:#x}u" for k in ("enter", "program", "leave")]]
+    fu = fw_update(profile)
+    if fu:
+        du = fu["dat_update"]
+        out += ["-DIC_FW_UPDATE=1",
+                *[f"-DIC_FU_{k.upper()}={fu[k]:#x}u" for k in ("side_a", "side_b", "side_cap", "fonts", "enter",
+                                                               "program", "leave", "erase", "restart", "display_kick",
+                                                               "save_take", "save_give", "save_space", "save_start", "save_poll", "save_gather",
+                                                               "save_bytes")],
+                f'-DIC_FU_SAVE_EXT="{fu["save_ext"]}"',
+                *([f"-DIC_FU_FONTS_FLASH={fu['fonts_flash']:#x}u"] if "fonts_flash" in fu else []),
+                f'-DIC_FU_FOLDER="{profile.data["sdk"].get("sd_root", "C:/IC-705/")[3:-1]}"', f"-DIC_DU_MAGIC={du['magic']:#x}u",
+                "-DIC_DU_OTHER_MAGICS={" + ",".join(f"{m:#x}u" for m in du["other_magics"]) + "}",
+                f"-DIC_DU_PROG_HEAD={du['prog_head']}",
+                *([f"-DIC_DU_REGION={ord(du['region'])}"] if "region" in du else []),
+                *[f"-DIC_DU_{k.upper()}={du[k]}" for k in ("region_at", "region_from_end", "last_open") if k in du],
+                f"-DIC_DU_HDR={du['hdr']:#x}", f"-DIC_DU_MAIN_LEN={du['main_len']:#x}"]
+        if fu.get("in_module_area"):
+            out += ["-DIC_FU_IN_AREA=1"]
+        if fu.get("from_card"):
+            out += ["-DIC_FU_FROM_CARD=1"]
+        if fu.get("few_kanji"):
+            out += ["-DIC_FU_FEW_KANJI=1"]
+        if "ch1_erase" in fu:                    # the DV DSP/FPGA part on the second flash (IC-9700)
+            out += ["-DIC_FU_HAS_PART=1",
+                    f"-DIC_FU_CH1_ERASE={fu['ch1_erase']:#x}u", f"-DIC_FU_CH1_PROGRAM={fu['ch1_program']:#x}u",
+                    *[f"-DIC_DU_{k.upper()}={du[k]:#x}" for k in ("part_len", "part_size", "sub0", "sub1")]]
     ss = profile.data.get("side_switch")
     if not ss:
         return out
@@ -1868,6 +1999,20 @@ def _dispatch_source(profile: Profile, mods: list[Module], exports: dict, sd_lau
                 "    bl ic__ug_refuse", f"    ldr r0, ={ug['error'] & 0xFFFFFFFF:#x}", "    pop {r4, pc}",
                 "    .ltorg"]
         sites.append(ug["site"])
+    lk = loader_keep(profile)
+    if lk:
+        if lk["site"] in sites:
+            raise HarnessError(f"loader_keep: site {lk['site']} is also used by a hook")
+        asm += [f".global ic__site_{lk['site']}", f"ic__site_{lk['site']}:", *(_BSS_GUARD if far_bss else []), "    ldr r12, =ic__lk_compare", "    bx r12", "    .ltorg"]
+        sites.append(lk["site"])
+    fu = fw_update(profile)
+    if fu and "display_site" in fu:              # the display task's wait, then fw_update.c may keep it there
+        if fu["display_site"] in sites:
+            raise HarnessError(f"fw_update: site {fu['display_site']} is also used by a hook")
+        asm += [f".global ic__site_{fu['display_site']}", f"ic__site_{fu['display_site']}:" , *(_BSS_GUARD if far_bss else []), "    push {r4, lr}",
+                f"    ldr r12, ={profile.data['sites'][fu['display_site']]['original']:#x}", "    blx r12",
+                "    mov r4, r0", "    bl ic__fu_display", "    mov r0, r4", "    pop {r4, pc}", "    .ltorg"]
+        sites.append(fu["display_site"])
     return "\n".join(asm) + "\n", "\n\n".join(c) + "\n", sites
 
 
@@ -1949,6 +2094,7 @@ SECTIONS {{
           str(SDK / "src" / "settings.c"), str(SDK / "src" / "launcher.c"), str(SDK / "src" / "net.c"), str(SDK / "src" / "tx.c"),
           *([str(ROOT / "core" / "src" / "side_switch.c")] if "side_switch" in profile.data else []),
           *([str(ROOT / "core" / "src" / "update_guard.c")] if update_guard_on(profile) else []),
+          *([str(ROOT / "core" / "src" / "loader_keep.c")] if loader_keep(profile) else []),
           *map(str, objs),
           *([_fpu_lib("libm.a", fpu), _fpu_lib("libc_nano.a", fpu)] if any("fpu" in m.permissions for m in mods) else []),
           "-lgcc"])
@@ -1985,6 +2131,7 @@ SECTIONS {{
         "fpu": fpu_info,
         "cfw": cfw_version(profile),
         "pin_log": _CFW["pin_log"],
+        **({"keep_loader": True} if _CFW["keep_loader"] else {}),
         "version_display": version_patched,
         "stock_program_sha256": hashlib.sha256(program).hexdigest(),
         "mod_program_sha256": hashlib.sha256(bytes(image)).hexdigest(),

@@ -206,6 +206,10 @@ mode_write = 0x8400
 mode_read = 0
 mode_append = 0x8009
 wait_code = 0x46
+dir_open = 0x200bc2d0
+dir_read = 0x200bc400
+dir_close = 0x200bc328
+dir_make = 0x200bc458
 
 # Key codes of the key scan (the program's position-to-code table 0x2018D9A0; positions named in
 # from the emulator and the owner's IC-7300 manual) and the SDK's code for
@@ -382,6 +386,73 @@ ms_counter = 0x203903C4
 
 
 # "Boot the other side next time" by holding POWER (core/src/side_switch.c, the IC-705's [side_switch]).
+# The update's compare of a 64 KB block with the flash ("write only what differs"; r0 = the block from the DAT,
+# r1 = the flash, r2 = 0x10000): for a build with --keep-loader only (core/src/loader_keep.c).
+# jump: the first stage's last instruction, where side_loader.c gets in.
+[sites.update_compare]
+at = 0x20024E8C
+original = 0x2017C83B              # Thumb
+context = "task"
+
+[loader_keep]
+site = "update_compare"
+jump = 0x130
+
+# The update's own flash functions, for a build with --loader-setup only (core/src/loader_write.c):
+# enter() makes the flash uncached and puts the SPIBSC in its SPI mode, program(offset, words, bytes)
+# writes pages (all ones are skipped; it sends two words at least), leave() maps the flash again. ARM code.
+[loader_write]
+enter = 0x20024CD0
+program = 0x20024A60
+leave = 0x20024850
+
+# The in-CFW firmware updater (core/src/fw_update.c, --fw-update). Writes an SD DAT to the A/B side
+# that is not running, with our own code (no stock signature). Flash functions = the stock SPIBSC
+# ones, the same as [loader_write]. side_a/side_b: where a side's program sits in the flash
+# (A 0x010000, B 0x400000). side_cap: a side's room (B 0x400000..0x7EFFFF, before the mark at
+# 0x7F0000). fonts = 0: the IC-7300 keeps the fonts inside the side, so the side is the whole of
+# main after the loader (main[0x10000:main_len]). erase = the 64 KiB sector erase: it takes
+# (start, end) and erases every 64 KiB sector from start to end INCLUSIVE (SPIBSC command 0xD8,
+# +0x10000 per step while addr <= end). fw_update.c calls it (at, at) for one sector, and only
+# when a side block is not already 0xFF (a fresh/factory side needs no erase).
+[fw_update]
+side_a = 0x10000
+side_b = 0x400000
+side_cap = 0x3F0000
+fonts = 0
+enter = 0x20024CD0
+program = 0x20024A60
+leave = 0x20024850
+erase = 0x20024BB8
+display_site = "display_loop"
+display_kick = 0x2007EDE4
+restart = 0x20052D48
+few_kanji = true
+# the firmware's own save of the settings to the card, done by its SD task: take and give back the task, ask for the free
+# space (the save needs it), ask for the save (path, a header that begins with the name, 1), poll (0 done, -1 failed)
+save_take = 0x20021500
+save_give = 0x20021520
+save_space = 0x200233cc
+save_start = 0x20022e48
+save_poll = 0x20023414
+save_ext = "dat"
+save_gather = 0x200224dc
+save_bytes = 0            # in one call
+
+# How fw_update.c reads the SD DAT (a plain DAT the user prepared). hdr = file offset of main
+# (the header size, 0x2C); main_len = header offset of main's length (0x10).
+[dat_update]
+hdr = 0x2C
+main_len = 0x10
+magic = 0x55667733
+other_magics = [0x55770044, 0x33119933]
+prog_head = 4
+last_open = 143       # a newer one has not been looked at: the loader stops its update too (sideloader.py TAKES_A_MOD)
+
+# The mode list (the window MODE with SSB, CW, RTTY, AM, FM, DATA that a touch on the mode opens): the
+# 16-bit word is 0xFE00 while it is open, 0 else. Found by RAM comparison in the emulator (open, closed,
+# twice); MENU, FUNCTION, QUICK and the filter window leave it 0 [V emulator 2026-12-20].
+# ic_ui_mode_list_open reads it.
 # The way back to the stock firmware: a mod is written by the radio's own
 # SD update to the side that is not running, so the stock one stays on the other side.
 # The IC-7300's "off" is a sleep with the program in RAM: the
@@ -547,6 +618,12 @@ list = 0x2004C4F4
 [sites.preset_read]
 at = 0x2004D210
 original = 0x2001E510
+context = "task"
+
+# The display task's wait for work, for --fw-update write mode (fw_update.c holds the task here).
+[sites.display_loop]
+at = 0x2007F034
+original = 0x2007EDD4
 context = "task"
 
 [hooks."preset.record"]

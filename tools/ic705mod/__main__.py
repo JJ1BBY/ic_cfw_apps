@@ -56,6 +56,17 @@ def main(argv=None) -> int:
     b.add_argument("--pin-log", action="store_true",
                    help="a diagnostic build: every port pin, the A/D results and the debounced POWER word "
                         "logged to IC-705/PINS.TXT at every start-up")
+    b.add_argument("--keep-loader", action="store_true",
+                   help="the radio's own update, run from this mod, does not write over a loader with the side switch "
+                        "(tools/ic705mod/sideloader.py)")
+    b.add_argument("--loader-setup", action="store_true",
+                   help="a row LOADER SETUP in the module list puts the side switch into the radio's loader without "
+                        "an erase (core/src/loader_write.c); with --fw-update it goes in by itself when the mod starts; "
+                        "needs --split --sd --keep-loader and the stock DAT")
+    b.add_argument("--fw-update", action="store_true",
+                   help="a row FW UPDATE in the module list writes an SD DAT to the inactive A/B side from the CFW "
+                        "itself (core/src/fw_update.c); needs --split --sd --keep-loader, on the IC-7300 and the IC-9700 "
+                        "also --loader-setup")
     b.add_argument("--model", default=None, metavar=model_names,
                    help="the radio the build is for; must be the DAT's (core/models.toml). Default: the DAT's")
     b.add_argument("--fpu", default=None, metavar="vfpv3 | vfpv3-d16",
@@ -93,6 +104,11 @@ def main(argv=None) -> int:
                                        "mod.plain.dat by your own means")
     fi.add_argument("dat", type=Path, help="the update file you made from mod.plain.dat")
     fi.add_argument("out", type=Path, help="the finished update file (a new file)")
+    rs = sub.add_parser("reseal", help="IC-705, IC-9700: rewrite the MD5 fields of a plain DAT you prepared "
+                                       "by your own means, so the in-CFW FW UPDATE app accepts it (the MD5s in a "
+                                       "plain DAT still describes the regions as they were stored)")
+    rs.add_argument("dat", type=Path, help="your plain DAT")
+    rs.add_argument("out", type=Path, help="the resealed plain DAT (a new file)")
     fl = sub.add_parser("flash", help="IC-705, IC-9700: the stock flash image (for the emulator; the IC-705's part_a.img too) and "
                                     "program.bin, from your plain DAT")
     fl.add_argument("dat", type=Path, help="your plain DAT")
@@ -106,7 +122,7 @@ def main(argv=None) -> int:
     c.add_argument("--out", type=Path, default=Path("work/out/check"), help="with --model: the trial build's folder")
     a = ap.parse_args(argv)
     try:
-        if a.cmd in ("flash", "check-plain", "finish"):
+        if a.cmd in ("flash", "check-plain", "finish", "reseal"):
             from tools import ic705plain
             buf = a.dat.read_bytes()
             try:
@@ -128,7 +144,19 @@ def main(argv=None) -> int:
                 (a.out / name).write_bytes(data)
             print(", ".join(str(a.out / name) for name in files))
             return 0
-        if a.cmd in ("check-plain", "finish"):
+        if a.cmd in ("check-plain", "finish", "reseal"):
+            if a.cmd == "reseal":
+                problems = P.check_plain(buf)
+                if problems:
+                    raise H.HarnessError("not a plain DAT: " + "; ".join(problems))
+                if a.out.exists():
+                    raise H.HarnessError(f"{a.out} exists: give a new file name")
+                done = P.serialize(P.parse(buf))
+                if P.check_plain(done, deep=False):
+                    raise H.HarnessError("the resealed file does not read back as a plain DAT")
+                a.out.write_bytes(done)
+                print(f"{a.out}: MD5 fields rewritten ({len(done)} bytes)")
+                return 0
             if a.cmd == "check-plain":
                 problems = P.check_plain(buf)
                 print("\n".join(problems) if problems else f"{a.dat}: reads as a plain DAT")
@@ -180,6 +208,7 @@ def main(argv=None) -> int:
             raise H.HarnessError("--sd needs --split")
         settings = _settings(a.set)
         H.set_pin_log(a.pin_log)
+        H.set_keep_loader(a.keep_loader)
         H.set_cfw(a.cfw)                                   # before the build: the version and the DAT's stamp
         ids = [H.Module.load(d).id for d in a.mod]
         for mid in settings:
@@ -191,6 +220,14 @@ def main(argv=None) -> int:
             raise H.HarnessError(f"cannot read the DAT: {a.dat}") from None
         from .stock import program_of
         program = program_of(stock)
+        H.set_loader_setup(stock if a.loader_setup else None)
+        if a.loader_setup and not a.sd:
+            raise H.HarnessError("--loader-setup is in the module list: it needs --split --sd")
+        H.set_fw_update(a.fw_update)
+        if a.fw_update and not a.sd:
+            raise H.HarnessError("--fw-update is in the module list: it needs --split --sd")
+        if a.fw_update and not a.keep_loader:
+            raise H.HarnessError("--fw-update needs --keep-loader: without the loader protection the radio could lose the way back")
         if a.split:
             from . import split
             if len(a.mod) != 1 and not a.sd:

@@ -253,6 +253,19 @@ def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[i
                     "__attribute__((section(\".data.ic__rtos\")));\n"
                     f"uint32_t ic__rtos_active[{n}] __attribute__((section(\".data.ic__rtos\")));\n")
     (obj_dir / "slots.c").write_text(slots_c, encoding="ascii")
+    lw = H.loader_setup(profile)
+    if lw:
+        if not loader:
+            raise H.HarnessError("--loader-setup is in the module list: it needs --split --sd")
+        words = struct.unpack(f"<{len(lw['code']) // 4}I", lw["code"])
+        (obj_dir / "loader_data.c").write_text(
+            '#include <stdint.h>\n'
+            f"const uint32_t ic__lw_code[] = {{ {', '.join(f'{w:#x}u' for w in words)} }};\n"
+            f"const uint32_t ic__lw_words = {len(words)}u;\n"
+            f"const uint8_t ic__lw_stock[32] = {{ {', '.join(str(b) for b in bytes.fromhex(lw['sha256']))} }};\n",
+            encoding="ascii")
+    if H.fw_update(profile) and not loader:
+        raise H.HarnessError("--fw-update is in the module list: it needs --split --sd")
     asm, csrc, sites = H._dispatch_source(profile, [_Resident()], {"resident": names}, sd_launcher=loader,
                                              far_bss=loader and "heap_a" in mem)
     (obj_dir / "sites.S").write_text(asm, encoding="ascii")
@@ -270,13 +283,38 @@ def _link_resident(profile: H.Profile, obj_dir: Path, loader: bool, abi: tuple[i
     else:
         far = ""
         bss = "  .bss  : { *(.bss*) . = ALIGN(4); __resident_end = .; } > gap"
+    fu = H.fw_update(profile)
+    fu_c = [H.ROOT / "core" / "src" / f for f in ("fw_update.c", "fw_screen.c")] if fu else []
+    fu_area = bool(fu and fu.get("in_module_area"))
+    defines = [*H.core_defines(profile),
+               *([f"-DIC_LOADER=1", f"-DIC_LOADER_NHOOKS={len(hooks)}u", f"-DIC_LOADER_END={run[1]:#x}u",
+                  f"-DIC_LOADER_PROFILE0={profile_id_words(profile)[0]:#x}u",
+                  f"-DIC_LOADER_PROFILE1={profile_id_words(profile)[1]:#x}u",
+                  *icm4] if loader else [])]
+    text = "KEEP(*(.text.ic_sites)) KEEP(*(.text.ic_*)) *(.text*) *(.rodata*)"
+    data, area = "*(.data*)", ""
+    if fu_area:
+        # The updater's code at the head of the module area, after the resident part in the same image: the
+        # firmware's loader puts it there at every power-on, and the first app read in from the card is written over
+        # it (sdk/src/loader.c fu_out). Its zeroed variables stay with the resident part's; it has no others.
+        objs = []
+        for c in fu_c:
+            objs.append(obj_dir / f"{c.stem}.o")
+            H._run([B.GCC, *H.CFLAGS, "-I", str(H.SDK / "include"), "-I", str(H.SDK / "src"), *defines, "-c", str(c),
+                    "-o", str(objs[-1])])
+        out = "EXCLUDE_FILE(" + " ".join(f"*{o.name}" for o in objs) + ") "
+        text = (f"KEEP(*(.text.ic_sites)) KEEP(*({out}.text.ic_*)) *({out}.text*) *({out}.rodata*)")
+        data = f"*({out}.data*)"
+        area = "\n  .fu __module_base : { *(.fu_text) *(.fu_rodata) *(.text*) *(.rodata*) } > gap\n  __fu_end = .;"
+        area += '\n  .fu_data : { *(.data*) } > gap\n  ASSERT(SIZEOF(.fu_data) == 0, "the updater has set variables")'
+        fu_c = [*objs, H.ROOT / "core" / "src" / "fw_gone.c"]
     ld.write_text(f"""
 MEMORY {{ gap (rwx) : ORIGIN = {run[0]:#x}, LENGTH = {run[1] - run[0]:#x}{far} }}
 SECTIONS {{
-  .text : {{ KEEP(*(.text.ic_sites)) KEEP(*(.text.ic_*)) *(.text*) *(.rodata*) }} > gap
-  .data : {{ KEEP(*(.data.ic__hook_slots)) KEEP(*(.data.ic__rtos)) *(.data*) }} > gap
+  .text : {{ {text} }} > gap
+  .data : {{ KEEP(*(.data.ic__hook_slots)) KEEP(*(.data.ic__rtos)) {data} }} > gap
   {bss}
-  __module_base = ALIGN(__resident_end, {SLOT_ALIGN});
+  __module_base = ALIGN(__resident_end, {SLOT_ALIGN});{area}
   /DISCARD/ : {{ *(.ARM.exidx*) *(.comment) *(.ARM.attributes) }}
 }}
 """, encoding="ascii")
@@ -285,11 +323,7 @@ SECTIONS {{
             *[f"-Wl,--undefined=ic__site_{s}" for s in sites], "-Wl,--undefined=ic__log", "-Wl,--undefined=ic__ticks",
             "-Wl,--undefined=ic__hook_slots", *[f"-Wl,--undefined={v}" for v in H.VERSION_SYMS if "version_display" in profile.data],
             f"-Wl,-Map={obj_dir / 'resident.map'}", "-o", str(elf),
-            *H.core_defines(profile),
-            *([f"-DIC_LOADER=1", f"-DIC_LOADER_NHOOKS={len(hooks)}u", f"-DIC_LOADER_END={run[1]:#x}u",
-               f"-DIC_LOADER_PROFILE0={profile_id_words(profile)[0]:#x}u",
-               f"-DIC_LOADER_PROFILE1={profile_id_words(profile)[1]:#x}u",
-               *icm4] if loader else []),
+            *defines,
             str(obj_dir / "sites.S"), str(obj_dir / "dispatch.c"), str(obj_dir / "slots.c"),
             *([str(H.SDK / "src" / "loader.c"), str(H.SDK / "src" / "sha256.c")] if loader else []),
             str(H.SDK / "src" / "runtime.c"), str(H.SDK / "src" / "overlay.c"), str(H.SDK / "src" / "gfx.c"), str(H.SDK / "src" / "text.c"), str(H.SDK / "src" / "screen.c"),
@@ -297,6 +331,9 @@ SECTIONS {{
             "-I", str(H.SDK / "src"),
             *([str(H.ROOT / "core" / "src" / "side_switch.c")] if "side_switch" in profile.data else []),
             *([str(H.ROOT / "core" / "src" / "update_guard.c")] if H.update_guard_on(profile) else []),
+            *([str(H.ROOT / "core" / "src" / "loader_keep.c")] if H.loader_keep(profile) else []),
+            *([str(H.ROOT / "core" / "src" / "loader_write.c"), str(obj_dir / "loader_data.c")] if lw else []),
+            *map(str, fu_c),
             "-lgcc"])
     syms = _symbols(elf)
     return elf, syms, syms["__resident_end"], hooks, sites
@@ -1265,7 +1302,7 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
     base = r_syms["__module_base"]
     if sd:                                      # a build that fails leaves no old list or files behind
         for old in [*(out / "MODS").glob("*.ICM"), *(out / "MODS").glob("*.ICL"), *(out / "MODS").glob("*.ICP"),
-                    out / "MODS" / "LIST.TXT"]:
+                    out / "MODS" / "LIST.TXT", out / "MODS" / "FWUPDATE.BIN"]:
             old.unlink(missing_ok=True)
     # the libraries the modules ask for, built once (SD builds only)
     known = libraries()
@@ -1291,7 +1328,14 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
     rbin = obj_dir / "resident.bin"
     H._run([B.OBJCOPY, "-O", "binary", str(r_elf), str(rbin)])
     resident = bytearray(rbin.read_bytes())
-    resident += bytes(r_end - run[0] - len(resident))
+    resident += bytes(max(0, r_end - run[0] - len(resident)))     # longer: the updater behind it (_link_resident)
+    fu_code = b""
+    if "ic__fu_sum" in r_syms:                  # [fw_update] from_card: the same bytes on the card, known by their SHA-256
+        fu_code = bytes(resident[base - run[0]:r_syms["__fu_end"] - run[0]])
+        at = r_syms["ic__fu_sum"] - run[0]
+        if len(fu_code) != r_syms["__fu_end"] - base or resident[at:at + 32] != b"\x5a" + bytes(31):
+            raise H.HarnessError("the updater's code or the place of its SHA-256 is not where it should be")
+        resident[at:at + 32] = hashlib.sha256(fu_code).digest()
     # stage 1 "loader": the table holds the module's hook functions (fill_table=False:
     # the table stays empty, as at power-on before a loader has filled it)
     table = r_syms["ic__hook_slots"] - run[0]
@@ -1305,6 +1349,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         sdir.mkdir(parents=True, exist_ok=True)
         for old in [*sdir.glob("*.ICM"), *sdir.glob("*.ICL"), *sdir.glob("*.ICP"), sdir / "LIST.TXT"]:
             old.unlink(missing_ok=True)             # also the list: a build that fails leaves no old one behind
+        if fu_code:
+            (sdir / "FWUPDATE.BIN").write_bytes(fu_code)
         names = []
         sd_mods = []                                # every module file, for verify (verify_sd)
         for k, d in enumerate(mod_dirs):
@@ -1442,6 +1488,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         "profile": profile.id,
         "cfw": H.cfw_version(profile),
         "pin_log": H._CFW["pin_log"],
+        **({"keep_loader": True} if H._CFW["keep_loader"] else {}),
+        **({"loader_setup": True} if H._CFW["loader_setup"] else {}),
         "model": mdl.id,
         "fpu": {"build": fpu, "neon_off": [x.id for x in map(H.Module.load, mod_dirs)
                                            if mod_fpu(x) != "vfpv3" and H._third_party_neon(x)],
@@ -1454,6 +1502,8 @@ def build_split(program: bytes, mod_dir, settings: dict | None = None, out: Path
         "sdk": ".".join(map(str, H.SDK_VERSION)),
         "payload": {"start": hex(mem["code_start"]), "bytes": len(payload), "limit": mem["code_end"] - mem["code_start"]},
         "split": {"resident_bytes": r_end - run[0], "module_base": hex(base), "module_bytes": m_size,
+                  **({"updater_bytes": r_syms["__fu_end"] - base} if "__fu_end" in r_syms else {}),
+                  **({"updater_file": hashlib.sha256(fu_code).hexdigest()} if fu_code else {}),
                   "module_area": run[1] - base, "hooks": hooks, "sd": sd, "icm_format": icm if sd else None},
         "sites": {s: hex(profile.sites[s]["at"]) for s in sites},
         "modules": [{"id": m.id, "path": str(m.path), "tag": m.tag, "name": m.name, "version": m.version, "license": m.license,
