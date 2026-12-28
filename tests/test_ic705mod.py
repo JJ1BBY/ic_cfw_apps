@@ -1940,10 +1940,36 @@ class PlainDatTests(unittest.TestCase):
             f.write_bytes(synthetic_plain_dat())
             run = lambda *a: subprocess.run([sys.executable, "-m", "tools.ic705mod", *a], cwd=ROOT,
                                             capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(run("check-plain", str(f)).returncode, 0)
+            r = run("check-plain", str(f))                       # it decompresses, but it is no firmware this project knows
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("no program this project knows", r.stdout)
+            self.assertNotIn("reads as a plain DAT", r.stdout)
             r = run("finish", str(f), str(Path(td) / "y.dat"))   # still in the clear: refused
             self.assertEqual(r.returncode, 1)
             self.assertIn("still in the clear", r.stderr)
+
+    def test_cli_check_plain_knows_the_program(self):
+        """The program of a profile: it reads as a plain DAT. One byte of it different: main is named, whatever else is right."""
+        import contextlib
+        import hashlib
+        import io
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from tools.ic705mod import __main__ as M
+        from tools.ic705plain import format as P
+        dat = synthetic_plain_dat()
+        known = SimpleNamespace(data={"firmware": {"name": "made up", "program_sha256": hashlib.sha256(SYNTH_PROGRAM).hexdigest()}})
+        other = P.parse(dat)
+        other.main = P.program_insert(other.main, bytes([SYNTH_PROGRAM[0] ^ 1]) + SYNTH_PROGRAM[1:])
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(M.H, "all_profiles", lambda: [known]):
+            for buf, code, said in ((dat, 0, "main: the program is made up"), (P.serialize(other), 1, "no program this project knows")):
+                f, out = Path(td) / "x.plain.dat", io.StringIO()
+                f.write_bytes(buf)
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(M.main(["check-plain", str(f)]), code)
+                self.assertIn(said, out.getvalue())
+                self.assertEqual("reads as a plain DAT" in out.getvalue(), code == 0)
 
 
 class StockCacheTests(unittest.TestCase):

@@ -152,7 +152,8 @@ the scope of this project.**
 They are not in this repository, and questions about them are not answered. Do not write about or attach
 the method, the firmware or anything made from it in Issues or Pull Requests.
 
-To check that the IC-705 or IC-9700 file you prepared has the right form (the program and the parts decompress):
+To check that the IC-705 or IC-9700 file you prepared has the right form (the program and the parts decompress, and the program is
+one this project knows; a file that only looks right in part is refused):
 
 ```powershell
 .venv\Scripts\python -m tools.ic705mod check-plain work\firmware\705J140.plain.dat
