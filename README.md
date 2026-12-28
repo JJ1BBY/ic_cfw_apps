@@ -11,8 +11,8 @@ This project is not affiliated with Icom Inc. It contains no Icom firmware ([NOT
 
 - Writing a modified firmware to a radio and using apps with transmitting functions on it requires an
   application to change your radio station's licence (in Japan, a 変更申請).
-- **The IC-9700 has been checked in the emulator only. Nothing has been tried on a real IC-9700 yet**
-  (section 1, "On the IC-9700", and section 5).
+- **Most of the IC-9700 has been checked in the emulator only. Only the few things listed in section 12
+  have been checked on a real one** (see also section 1, "On the IC-9700", and section 5).
 - Whether and how the relevant laws and regulations apply, including when you add functions of your own,
   is for each user to judge and act on.
 - That judgement and those procedures are outside the scope of this project. This project gives no
@@ -88,7 +88,9 @@ An app's name links to its Wiki page. Screens and how to use each app: see the [
 
 ### On the IC-9700
 
-- **Checked in the emulator only; nothing has been checked on a real IC-9700 yet.**
+- **Mostly checked in the emulator only. What has been checked on a real radio is in section 12.**
+- **With the radio's own "Network Control" on (MENU > SET > Network; off in a new radio), an app may not
+  start.** Switch it off and restart the radio (section 12).
 - **Switch dualwatch off.** It is on in a new radio. While dualwatch or the satellite mode is on:
   - the apps' band on the screen is not shown (the reason is shown for 3 seconds at the start);
   - nothing is sent, and switching it on during a transmission stops the transmission;
@@ -264,8 +266,9 @@ What runs in the emulator may still fail on a radio. The public emulator does no
 the finishing of the DAT (section 4), the update itself, a power cut while writing, and real reception and transmission
 cannot be checked there. Whether you then put it in a radio is your own decision, **at your own risk**.
 
-**On the IC-9700, neither writing nor going back to the original has been tried on a real radio** (in the
-emulator, a modified firmware was written from the original 1.50 and the original was brought back). The
+**Only one real IC-9700 has been tried**: a modified firmware was written from the original 1.50 side, and the
+side was switched to the original and back as in section 6b (with a build of the original workspace; section 12).
+The way back of section 6 has been checked in the emulator only. The
 ways back need a modified side that runs. If the modified side does not get to the main screen, you may not
 be able to bring the radio back yourself and may have to send it for repair (this holds for every radio).
 
@@ -368,7 +371,9 @@ While the modified side runs:
 
 ## 6b. Switch sides in the loader, and the update guard (`--loader-setup`, IC-9700 and IC-7300 only)
 
-Experimental, checked in the emulator only, not on a real radio. Not available on the IC-705. The code gets
+Experimental. Switching sides worked on one real IC-9700 (with a build of the original workspace; section 12).
+**It has not been tried on a real IC-7300, and the update guard not on any real radio.** Not available on the
+IC-705. The code gets
 into the loader when a build with `--loader-setup` starts (by itself with `--fw-update`, else by the
 **LOADER SETUP** row; section 5b). **It stays there**: a firmware update from an original side, or from a side
 built with `--keep-loader`, leaves the loader as it is, so writing an original DAT does not take it out again.
@@ -634,9 +639,32 @@ Checked on a radio (the author's radios, up to 2026-12-22):
 - The IC-7300 starts with the modified DAT, its resident part runs, and MAHJONG can be chosen from the
   card and run.
 
+Checked on a radio (the author's IC-705 and IC-9700, one of each, 2026-12-28). **This was done with trial builds
+of the original (private) workspace, which are newer than this repository, not with what is built from here**:
+- IC-9700: the modified DAT was written from the original 1.50 side with the radio's own firmware update, and
+  the radio starts from the modified side.
+- IC-9700: switching sides in the loader (section 6b), from the modified side to the original one and back.
+  While POWER is held, the lamp blinks quickly in orange when it may be released.
+- IC-9700: the app list, the example UI DEMO, FT8's screen and settings (up to "FT8 RECEIVING..."), and APRS
+  PLUS starting.
+- IC-705: after opening the FW UPDATE screen, MAHJONG, GEOLOC and FT8 can be used one after another.
+
+Found on the radios, and the fixes (2026-12-28). **The fixes are in the original workspace; the code in this
+repository does not have them yet**:
+
+| Found | Fix | The fix was checked | Until the fix is here |
+| --- | --- | --- | --- |
+| FT8 may not start after FW UPDATE or other apps were used (IC-705) | It starts; when there is no room, the screen says so | On the IC-705, and in the emulator (three radios) | Switch the IC-705 off and on; on the IC-7300 and IC-9700 switch the DC power off and on |
+| The screen saying that the loader was written goes away before it can be read (IC-705; `--loader-setup` of this repository is not available on the IC-705) | It stays until EXIT or ↩ is pressed | On the IC-705, and in the emulator (three radios) | The screen is only information: section 6b works without it |
+| With the radio's own "Network Control" on, APRS PLUS does not start (IC-9700): the radio takes much of the memory first | The apps can be used with it on | In the emulator only (IC-9700; for the IC-705 with the same amount of memory taken) | Switch "Network Control" off and restart the radio (this worked on the radio) |
+| The list opened right after the start does not show the apps (IC-9700; the card has not been read yet) | It says "READING THE CARD..." and fills in by itself | In the emulator only (three radios) | Wait about 5 seconds after the start and open the list again |
+| With MY CALL of FT8 empty, the radio's own call sign is not used | The radio's is used when it is empty | In the emulator only (three radios) | Enter it with FT8's [SET] |
+
 Not checked:
-- Anything on a real IC-9700.
-- The content taken in on 2026-12-25 and 26 on a real IC-705 or IC-7300.
-- FW UPDATE, the side switch and the update guard on any real radio.
+- On a real IC-9700: FT8's decoding (no antenna was connected), transmitting, the apps not named above, and
+  writing with FW UPDATE.
+- The content taken in on 2026-12-25 and 26 on a real IC-7300; on a real IC-705, what is not named above.
+- What is built from this repository now, written to a radio as it is (all three radios).
+- Writing with FW UPDATE and the update guard on any real radio; the side switch on a real IC-7300.
 - `pip install` (the run from an empty folder used an environment with the same package versions).
 - Other operating systems than Windows.
