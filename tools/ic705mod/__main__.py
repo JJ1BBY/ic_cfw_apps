@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 import tomllib
 from pathlib import Path
@@ -25,6 +26,19 @@ def _settings(pairs: list[str]) -> dict:
         except tomllib.TOMLDecodeError:
             raise H.HarnessError(f"--set {p!r}: the value is not valid TOML") from None
     return out
+
+
+def known_program(P, buf: bytes) -> tuple[str | None, str | None]:
+    """(the name of the firmware in this plain DAT, None) or (None, the problem). The LZSS streams have no check of
+    their own: bytes that are NOT in the clear decompress to something too. The profiles have the SHA-256 of every
+    program the builds are for."""
+    program = P.program_extract(P.parse(buf).main)
+    digest = hashlib.sha256(program).hexdigest()
+    for p in H.all_profiles():
+        if p.data["firmware"]["program_sha256"] == digest:
+            return p.data["firmware"]["name"], None
+    return None, (f"main: decompresses, but to no program this project knows ({len(program)} bytes, SHA-256 {digest[:16]}...). "
+                  "Either main is not really in the clear, or this is another version of the firmware or a mod")
 
 
 def main(argv=None) -> int:
@@ -158,7 +172,12 @@ def main(argv=None) -> int:
                 print(f"{a.out}: MD5 fields rewritten ({len(done)} bytes)")
                 return 0
             if a.cmd == "check-plain":
-                problems = P.check_plain(buf)
+                problems, known = P.check_plain(buf), None
+                if not any(p.startswith("main") for p in problems):
+                    known, problem = known_program(P, buf)
+                    problems = [problem, *problems] if problem else problems
+                if known:
+                    print(f"main: the program is {known}")
                 print("\n".join(problems) if problems else f"{a.dat}: reads as a plain DAT")
                 return 1 if problems else 0
             if a.out.exists():
