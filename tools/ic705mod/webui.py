@@ -239,6 +239,8 @@ class App:
             if self.out.exists():
                 shutil.rmtree(self.out)
             H.set_pin_log(False)
+            H.set_keep_loader(False)
+            H.set_loader_setup(None)
             H.set_cfw(None)                                  # a web UI build has no version ("dev") and a new stamp
             if sd:
                 from . import split
@@ -293,6 +295,12 @@ class App:
                     raise H.HarnessError(f"MODS/{m['file']} changed after verification; build and verify again")
                 card[m["file"]] = data
             card["LIST.TXT"] = (self.out / "MODS" / "LIST.TXT").read_bytes()
+            want = report["split"].get("updater_file")
+            if want:                                 # the updater's code, read back after an app (the IC-9700)
+                data = (self.out / "MODS" / "FWUPDATE.BIN").read_bytes()
+                if hashlib.sha256(data).hexdigest() != want:
+                    raise H.HarnessError("MODS/FWUPDATE.BIN changed after verification; build and verify again")
+                card["FWUPDATE.BIN"] = data
         safe = "".join(c for c in name if c.isascii() and (c.isalnum() or c in "-_"))[:40] or "mod"
         dest = ROOT / "work" / "export" / safe
         dest.mkdir(parents=True, exist_ok=True)

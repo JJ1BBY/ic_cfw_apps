@@ -102,7 +102,65 @@ volatile int32_t ic__loader_state;        /* 0 not yet, 1 running, 2 loaded, < 0
 static uint32_t started;
 
 /* the launcher's list (launcher.c) */
-struct ic__launch ic__sd_launch[MAX_MODS];
+/* extra rows behind the card's modules, placed at listing time in this order: LOADER SETUP
+ * (core/src/loader_write.c), then FW UPDATE (core/src/fw_update.c). */
+#ifdef IC_LOADER_SETUP
+#define IC__LS_ROWS 1u
+void ic__lw_choose(void);
+void ic__lw_tick(void);
+#ifdef IC_FW_UPDATE
+extern volatile uint32_t ic__lw_may, ic__lw_settled;   /* core/src/loader_write.c: it is put in by itself, before any app */
+#endif
+#else
+#define IC__LS_ROWS 0u
+#endif
+#ifdef IC_FW_UPDATE
+#define IC__FU_ROWS 1u
+void ic__fu_choose(void);
+void ic__fu_tick(void);
+extern volatile uint32_t ic__fu_saving;           /* fw_update.c: 1 from the backup to the restart */
+/* Before an app is read in, fu_out asks ui.tick, which alone calls the updater, to stop doing so once its screens are
+ * closed and its worker has ended; then the memory it took goes back. IC_FU_IN_AREA: its code is in the module area
+ * (split.py) until the first app is read in over it, and it is not called again; IC_FU_FROM_CARD: it is read back from
+ * the card when it is chosen (fu_back). In the other build (the IC-7300) it is
+ * resident, and is there again when the app is in (it says so) or was taken out. */
+int ic__fu_in_use(void);
+void ic__fu_heap(int in);
+void ic__fu_forget(void);
+#ifdef IC_FU_FROM_CARD
+void ic__fu_gone(const char *row, int file);     /* core/src/fw_gone.c */
+#elif defined(IC_FU_IN_AREA)
+void ic__fu_gone(void);
+#endif
+static volatile uint32_t fu_out_now;             /* 0 its code is there, 1 asked to go, 2 gone */
+static void fu_out(void)
+{
+    if (fu_out_now)
+        return;
+    fu_out_now = 1;
+    while (fu_out_now != 2u)
+        ic_sleep_ms(20);
+    ic__fu_heap(0);
+#ifndef IC_FU_IN_AREA
+    ic__fu_forget();
+#endif
+}
+#else
+#define IC__FU_ROWS 0u
+#endif
+#define IC__EXTRA_ROWS (IC__LS_ROWS + IC__FU_ROWS)
+#if IC__EXTRA_ROWS && !defined(IC_FU_IN_AREA)
+struct ic__launch ic__sd_launch[MAX_MODS + IC__EXTRA_ROWS] = {
+#ifdef IC_LOADER_SETUP
+    {"LOADER SETUP", 0xFFFFFFFFu, 0},
+#endif
+#ifdef IC_FW_UPDATE
+    {"FW UPDATE", 0xFFFFFFFFu, 0},
+#endif
+};
+#else
+struct ic__launch ic__sd_launch[MAX_MODS + IC__EXTRA_ROWS];     /* IC_FU_IN_AREA: the extra rows from ic__loader_tick */
+#endif
 volatile uint32_t ic__sd_count;
 volatile int32_t ic__sd_loaded = -1;
 char ic__sd_file[MAX_MODS][13];          /* the files (a test may rename one) */
@@ -684,6 +742,18 @@ static const char *next_name(char **p, char *name)
 }
 
 /* tries: how often LIST.TXT is asked for, 0.5 s apart. 0 if it could not be read */
+#if IC__EXTRA_ROWS
+static void extra_rows(uint32_t count)
+{
+#ifdef IC_LOADER_SETUP
+    ic__sd_launch[count] = (struct ic__launch){"LOADER SETUP", 0xFFFFFFFFu, 0};
+#endif
+#ifdef IC_FW_UPDATE
+    ic__sd_launch[count + IC__LS_ROWS] = (struct ic__launch){"FW UPDATE", 0xFFFFFFFFu, 0};
+#endif
+}
+#endif
+
 static int make_list(int tries)
 {
     static char text[MAX_MODS * 14u + 64u];
@@ -693,7 +763,13 @@ static int make_list(int tries)
     for (int k = 0; k < tries && n < 0; k++) {
         n = read_line_file(IC_SD_ROOT "MODS\\LIST.TXT", text, sizeof text);
         if (n < 0 && k + 1 < tries)
+#ifdef IC_FW_UPDATE
+            do                                             /* the updater needs a second without a request (do_dat) */
+                ic_sleep_ms(500);
+            while (ic__fu_saving);
+#else
             ic_sleep_ms(500);
+#endif
     }
     if (n < 0) {
         if (tries > 1)
@@ -732,6 +808,9 @@ static int make_list(int tries)
         ic__sd_launch[i].name = ic__sd_name[i];
         ic__sd_launch[i].entry = 0;
     }
+#if IC__EXTRA_ROWS
+    extra_rows(count);
+#endif
     __asm__ volatile("dmb" ::: "memory");
     ic__sd_count = count;
     ic_log_u32("loader.listed", count);
@@ -779,11 +858,14 @@ static uint32_t peek_perms(const char *name)
     return n == (int)HEAD ? rd32(h + 44) : 0u;
 }
 
-static int32_t put_in(uint32_t i)
+static int32_t put_in_app(uint32_t i)
 {
     uint8_t head[HEAD];
     if (area_locked)
         return fail(-17, "loader.area_locked");
+#ifdef IC_FW_UPDATE
+    fu_out();
+#endif
     uint32_t k = LIB_OF(peek_perms(ic__sd_file[i]));
     if (k) {                                               /* its library first, into heap_a */
         if (k > ic__lib_count || !ic__lib_files[k])
@@ -802,6 +884,15 @@ static int32_t put_in(uint32_t i)
     }
     ic__sd_loaded = (int32_t)i;
     return 0;
+}
+
+static int32_t put_in(uint32_t i)
+{
+    int32_t r = put_in_app(i);
+#if defined(IC_FW_UPDATE) && !defined(IC_FU_IN_AREA)
+    fu_out_now = 0;                                        /* resident: it answers again, "in use" while the app is in */
+#endif
+    return r;
 }
 
 /* why a module was not loaded, in a few words for the screen */
@@ -843,6 +934,67 @@ static void failed(int32_t why, const char *name)
 {
     failed_with(why, name, 0);
 }
+
+#ifdef IC_FU_FROM_CARD
+/* The updater's code on the card (MODS\FWUPDATE.BIN, written by split.py): the very bytes this program has at the head
+ * of the module area at power-on, known by their SHA-256, which split.py puts in here. install 0: only looked at,
+ * through the small buffer; 1: read into its place. */
+extern char __fu_end[];
+const volatile uint8_t ic__fu_sum[32] = {0x5A};
+static int fu_file(int install)
+{
+    static struct ic_sha256 s;
+    uint8_t got[32];
+    uint32_t n = (uint32_t)(__fu_end - __module_base), done = 0, diff = 0;
+#ifndef PARTS_OFF
+    while (__atomic_exchange_n(&file_lock, 1u, __ATOMIC_ACQUIRE))
+        ic_sleep_ms(5);
+#endif
+    int f = ic__file_open_sdk(mods_path("FWUPDATE.BIN"));
+    ic_sha256_init(&s);
+    while (f >= 0 && done < n) {
+        uint32_t want = install ? 4096u : sizeof scratch;
+        uint8_t *at = install ? (uint8_t *)__module_base + done : scratch;
+        int k = ic_file_read(f, at, want < n - done ? want : n - done);
+        if (k <= 0)
+            break;
+        ic_sha256_update(&s, at, (uint32_t)k);
+        done += (uint32_t)k;
+    }
+    if (f >= 0)
+        ic_file_close(f);
+#ifndef PARTS_OFF
+    __atomic_store_n(&file_lock, 0u, __ATOMIC_RELEASE);
+#endif
+    ic_sha256_final(&s, got);
+    for (int i = 0; i < 32; i++)
+        diff |= (uint32_t)(got[i] ^ ic__fu_sum[i]);
+    if (install)
+        sync_caches((uint32_t)__module_base, (uint32_t)__fu_end);
+    return done == n && !diff;
+}
+
+/* FW UPDATE or LOADER SETUP was chosen after an app was read in over the updater: its file is looked at first (if it is
+ * not the right one the app goes on), then the app is taken out and the code read back. Until fu_out_now is 0, set last,
+ * nothing calls it. */
+static void fu_back(uint32_t i)
+{
+    int file = 0;
+    if (area_locked || !(file = fu_file(0)) || !take_out() || !(file = fu_file(1))) {
+        ic_log(file || area_locked ? "loader.updater_no_room" : "loader.updater_file");
+        ic__fu_gone(ic__sd_launch[i].name, !file && !area_locked);
+        return;
+    }
+    ic__launcher_banner_off();
+    ic__fu_forget();                                       /* its memory went back in fu_out */
+    ic__loader_busy = 0;
+    fu_out_now = 0;
+    if (i == ic__sd_count)
+        ic__lw_choose();
+    else
+        ic__fu_choose();
+}
+#endif
 
 /* the launcher chose entry i, not the one in RAM.
  * The file is checked whole first, through a small buffer: if it fails, the
@@ -936,6 +1088,12 @@ static void loader(void *arg)
     if (!ic__overlay_ready())
         ic_overlay_open(0, 272);                           /* the resident part's, for every module */
     ic__text_reserve();
+#if defined(IC_LOADER_SETUP) && defined(IC_FW_UPDATE)
+    ic__lw_may = 1;
+    while (!ic__lw_settled && ic__overlay_ready())
+        ic_sleep_ms(20);
+    ic__lw_settled = 1;
+#endif
     int listed = make_list(60);                            /* up to 30 s for the card */
     load_active();
     if (ic__loader_state == 1)
@@ -992,6 +1150,15 @@ static void loader(void *arg)
         chosen = -1;
         if (i != ic__sd_loaded) {
             ic__loader_busy = 1;
+#ifdef IC_FU_IN_AREA
+            if ((uint32_t)i >= ic__sd_count)
+#ifdef IC_FU_FROM_CARD
+                fu_back((uint32_t)i);                      /* the row FW UPDATE or LOADER SETUP: never ic__sd_loaded */
+#else
+                ic__fu_gone();                             /* the row FW UPDATE: never ic__sd_loaded */
+#endif
+            else
+#endif
             swap_to((uint32_t)i);
             ic__loader_busy = 0;
             if (i != ic__sd_loaded)
@@ -1007,7 +1174,27 @@ static void loader(void *arg)
 /* the launcher (ui.tick): entry i was chosen */
 void ic__loader_choose(uint32_t i)
 {
+#ifdef IC_LOADER_SETUP
+    if (i == ic__sd_count
+#ifdef IC_FU_IN_AREA
+        && fu_out_now != 2u                                /* its screens are the updater's */
+#endif
+        )
+        ic__lw_choose();
+#endif
+#ifdef IC_FW_UPDATE
+    if (i == ic__sd_count + IC__LS_ROWS
+#ifdef IC_FU_IN_AREA
+        && fu_out_now != 2u                                /* this runs in ui.tick, as what sets it */
+#endif
+        )
+        ic__fu_choose();
+#endif
+#ifdef IC_FU_IN_AREA
+    else if (IC__LS_ROWS == 0u || i != ic__sd_count || fu_out_now == 2u)   /* also FW UPDATE: the loader's thread reads it back, or says why it cannot */
+#else
     if (i < ic__sd_count)
+#endif
         chosen = (int32_t)i;
 }
 
@@ -1063,6 +1250,9 @@ void ic__loader_tick(void)
 {
     if (!started) {
         started = 1;
+#ifdef IC_FU_IN_AREA
+        extra_rows(0);                                     /* without a card too */
+#endif
         ic_thread_start(loader, 0, 4096);
     }
     void (*f)(void) = call_now;
@@ -1070,6 +1260,15 @@ void ic__loader_tick(void)
         f();
         call_now = 0;
     }
+#ifdef IC_LOADER_SETUP
+    ic__lw_tick();
+#endif
+#ifdef IC_FW_UPDATE
+    if (fu_out_now == 1u && !ic__fu_in_use())
+        fu_out_now = 2;
+    if (fu_out_now != 2u)
+        ic__fu_tick();
+#endif
 #ifdef IC_RADIO_POWER
     /* the switch-off seen (the UI loop goes on about 0.5 s into it), or, if that was missed,
      * the switch-on: the millisecond counter stops while the radio is off, so a gap of 3 s

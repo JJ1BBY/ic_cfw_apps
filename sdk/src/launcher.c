@@ -34,7 +34,13 @@ extern volatile int32_t ic__sd_loaded;      /* the entry in RAM now, -1 none */
 extern volatile uint32_t ic__loader_busy;   /* carrying out a choice (its banner is shown) */
 void ic__loader_choose(uint32_t i);
 #define ic__launch_table ic__sd_launch
+#if defined(IC_LOADER_SETUP) && defined(IC_FW_UPDATE)
+#define ic__launch_count (ic__sd_count + 2u)      /* the rows LOADER SETUP and FW UPDATE */
+#elif defined(IC_LOADER_SETUP) || defined(IC_FW_UPDATE)
+#define ic__launch_count (ic__sd_count + 1u)      /* one extra row (LOADER SETUP or FW UPDATE) */
+#else
 #define ic__launch_count ic__sd_count
+#endif
 #else
 extern const struct ic__launch ic__launch_table[] __attribute__((weak));
 extern const uint32_t ic__launch_count __attribute__((weak));
@@ -61,6 +67,18 @@ static uint32_t quick_at, quick_down, opened_by_hold, prev_key, touching, hold_g
 static volatile uint32_t quick_kept;
 static uint32_t quick_kept_at;
 #define QUICK_SEEN_TICKS 160u     /* 0.1 s: the key matrix must show the press by then */
+
+#ifdef IC_FW_UPDATE
+/* the firmware updater's screens (core/src/fw_screen.c): while one is up the input is theirs */
+extern volatile uint32_t ic__fu_screen;
+void ic__fu_touch(int down, int press, uint32_t x, uint32_t y);
+void ic__fu_key(uint32_t k);
+#ifdef IC_FU_IN_AREA
+#define WITH_UPDATER __attribute__((section(".fu_text")))   /* called only while it is there: beside it (split.py) */
+#else
+#define WITH_UPDATER
+#endif
+#endif
 
 /* ---- "the band is hidden" (ic_ui_band_notice, ic705.h): the IC-9700 with its two bands shown ---- */
 #define NOTICE_Y 152u
@@ -320,6 +338,22 @@ static void turn(int by)
     ic_log_u32("launcher.page", ic__launch_page);
 }
 
+#ifdef IC_FU_IN_AREA
+WITH_UPDATER static __attribute__((noinline)) uint32_t updater_key(uint32_t k, uint32_t edge)
+{
+    if (edge)
+        ic__fu_key(k);
+    if (k == IC_KEY_QUICK)
+        quick_closed = 1;                      /* this press, held on, does not open the list */
+    return k == IC_KEY_LOCK ? k : 0;
+}
+
+WITH_UPDATER static __attribute__((noinline)) void updater_touch(int t, int press, uint32_t x, uint32_t y)
+{
+    ic__fu_touch(t, press, t ? x : 0u, t ? y : 0u);
+}
+#endif
+
 /* key.filter, before the modules' handlers: while the list is shown, keys
  * are its own (EXIT closes it); otherwise everything goes on as before (a
  * short QUICK press opens the radio's QUICK menu) */
@@ -335,6 +369,18 @@ uint32_t ic__launcher_key(uint32_t k)
             return 0;
         }
     }
+#ifdef IC_FU_IN_AREA
+    if (ic__fu_screen)
+        return updater_key(k, edge);
+#elif defined(IC_FW_UPDATE)
+    if (ic__fu_screen) {
+        if (edge)
+            ic__fu_key(k);
+        if (k == IC_KEY_QUICK)
+            quick_closed = 1;                  /* this press, held on, does not open the list */
+        return k == IC_KEY_LOCK ? k : 0;
+    }
+#endif
 #if defined(IC_LAUNCHER_ROWS) && defined(IC_LAUNCHER_KEY_PENDING)
     /* QUICK: the radio opens its QUICK menu at the press, so a hold left that
      * menu open under the list. The press is kept from the radio (the SDK's
@@ -473,6 +519,17 @@ void ic__launcher_touch(void)
     int t = ic_touch(&x, &y);
     int press = t && !touching;
     touching = (uint32_t)t;
+#ifdef IC_FU_IN_AREA
+    if (ic__fu_screen) {
+        updater_touch(t, press, x, y);
+        return;
+    }
+#elif defined(IC_FW_UPDATE)
+    if (ic__fu_screen) {
+        ic__fu_touch(t, press, t ? x : 0u, t ? y : 0u);
+        return;
+    }
+#endif
     if (hold_grab && !t) {                 /* the finger is up: the radio gets the touch again */
         hold_grab = 0;
         ic__sdk_grab(0);
@@ -658,6 +715,31 @@ void ic__launcher_banner_off(void)
     else
         ic__sdk_grab(0);
     epoch++;                               /* modules redraw their own overlay */
+}
+#endif
+
+#ifdef IC_FW_UPDATE
+/* a whole screen of the updater: the input is its own until ic__launcher_screen_off (again before every screen) */
+WITH_UPDATER void ic__launcher_screen(void)
+{
+    notice_end();
+    banner_on = 1;
+    hold_grab = 0;                         /* the finger that chose the row is still down: its end is not the grab's */
+    ic__sdk_grab(1);
+    ic__overlay_locked = 0;
+}
+
+/* the touch or key that closed it is not also the radio's: the input is let go when no finger is on the screen */
+WITH_UPDATER void ic__launcher_screen_off(void)
+{
+    if (!banner_on)
+        return;
+    banner_on = 0;
+    ic__text_drop();
+    ic__overlay_locked = 0;
+    ic_overlay_show(0);
+    hold_grab = 1;
+    epoch++;
 }
 #endif
 

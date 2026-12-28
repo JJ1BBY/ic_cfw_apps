@@ -226,6 +226,10 @@ mode_write = 0x8400
 mode_read = 0
 mode_append = 0x8009
 wait_code = 0x46
+dir_open = 0x201d87fc
+dir_read = 0x201d892c
+dir_close = 0x201d8854
+dir_make = 0x201d8984
 
 # second, minute, hour, 1 << weekday, day, month, year - 2000, renewed in the UI loop [V]
 [clock]
@@ -592,6 +596,86 @@ info_len = 0x201690E4       # the length -> mov r3, #length
 # "Boot the other side next time" by holding POWER (core/src/side_switch.c), the way back to the stock firmware:
 # the radio's own SD update writes a mod to the side that is not running. The "off" is a sleep with the program
 # in RAM, as the IC-7300's, so the same items.
+# The update's compare of a 64 KB block with the flash ("write only what differs"; r0 = the block from
+# the DAT, r1 = the flash, r2 = 0x10000): for a build with --keep-loader only (core/src/loader_keep.c).
+# jump: the first stage's last instruction, where side_loader.c gets in.
+[sites.update_compare]
+at = 0x2005BBD4
+original = 0x202D9C71              # Thumb
+context = "task"
+
+# The display task's wait for work, for --fw-update write mode (fw_update.c holds the task here).
+[sites.display_loop]
+at = 0x2011B200
+original = 0x2011ABFC
+context = "task"
+
+[loader_keep]
+site = "update_compare"
+jump = 0x130
+
+# The update's own flash functions, for a build with --loader-setup only (core/src/loader_write.c):
+# enter() makes the flash uncached and puts the SPIBSC in its SPI mode, program(offset, words, bytes)
+# writes pages (all ones are skipped), leave() maps the flash again. ARM code.
+[loader_write]
+enter = 0x2005B9BC
+program = 0x2005B7C8
+leave = 0x2005B5F8
+
+# The in-CFW firmware updater (core/src/fw_update.c, --fw-update). Writes an SD DAT to the A/B
+# side that is not running, with our own code (no stock signature). Flash functions = the stock
+# SPIBSC ones (same as [loader_write]). side_a/side_b: a side's program offset (A 0x010000,
+# B 0x800000). side_cap: a side's room (B 0x800000..0xFEFFFF, before the mark at 0xFF0000).
+# fonts = 0: the fonts live in the side, so it is the whole of main after the loader
+# (main[0x10000:main_len]). erase = the 64 KiB sector erase: it takes (start, end) and erases
+# 64 KiB sectors start..end inclusive. fw_update.c calls it (at, at) for one sector.
+# ch1_erase / ch1_program are the channel-1 (second flash) versions; each enters manual SPI
+# for ch1 itself. The second flash is not CPU-mapped, so fw_update.c does not read it back.
+[fw_update]
+side_a = 0x10000
+side_b = 0x800000
+side_cap = 0x7F0000
+fonts = 0
+enter = 0x2005B9BC
+program = 0x2005B7C8
+leave = 0x2005B5F8
+erase = 0x2005B92C
+ch1_erase = 0x2005C27C
+ch1_program = 0x2005C0C8
+display_site = "display_loop"
+display_kick = 0x2011AC0C
+restart = 0x20068488
+in_module_area = true      # room for the apps: its code is where the first app is read in
+from_card = true           # the POWER key only sleeps: read back from MODS/FWUPDATE.BIN after an app
+# the firmware's own save of the settings to the card, done by its SD task: take and give back the task, ask for the free
+# space (the save needs it), ask for the save (path, a header that begins with the name, 1), poll (0 done, -1 failed)
+save_take = 0x20056c80
+save_give = 0x20056ca0
+save_space = 0x20058cb8
+save_start = 0x20058578
+save_poll = 0x20058d8c
+save_ext = "icf"
+save_gather = 0x20024700
+save_bytes = 0x39200      # as the IC-705's
+
+# How fw_update.c reads the SD DAT (a plain DAT the user prepared). hdr = file offset of main
+# (header size, 0x38); main_len = header offset of main's length (0x1C). The part sits after
+# main + its MD5 (16) + sub (sub0+sub1 lengths) + gap (16); part_len/part_size are the stored
+# (LZSS) and unpacked lengths.
+[dat_update]
+hdr = 0x38
+main_len = 0x1C
+magic = 0x33119933
+other_magics = [0x55770044, 0x55667733]
+prog_head = 8
+region = "J"          # the ident at the end: "5.43-J001..."
+region_from_end = 13
+last_open = 150       # 1.60 checks a signature: no mod goes in by its own update
+part_len = 0x30
+part_size = 0x34
+sub0 = 0x20
+sub1 = 0x28
+
 [side_switch]
 power_port = 0xFCFE3204            # PPR1, the 16-bit pin read of port 1 (RZ/A1H manual, ports)
 power_bit = 5                      # P1_5: the program's own power-on tests it, low = pressed [V instructions; the pin on a radio: G]

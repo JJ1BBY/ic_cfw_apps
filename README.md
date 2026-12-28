@@ -18,7 +18,9 @@ This project is not affiliated with Icom Inc. It contains no Icom firmware ([NOT
 - That judgement and those procedures are outside the scope of this project. This project gives no
   advice on them and takes no responsibility for them.
 - Run a modified firmware with the original firmware you obtained yourself, at your own risk, on your own
-  radio or on the emulator. The emulator lets you try it without writing anything to a radio (section 7).
+  radio or on the emulator.
+- **Before you write anything to a radio, always try it in the public emulator
+  ([ic705-emulator](https://github.com/JJ1BBY/ic705-emulator))** (sections 5 and 7).
 - On transmitting, read section 8.
 
 ## 1. What it does
@@ -157,6 +159,16 @@ To check that the IC-705 or IC-9700 file you prepared has the right form (the pr
 .venv\Scripts\python -m tools.ic705mod check-plain work\firmware\9700J150.plain.dat
 ```
 
+A plain DAT still carries the MD5 fields of the regions as they were stored, so the in-CFW **FW UPDATE**
+app (section 5b) would refuse it. Rewrite the MD5 fields over the regions as they now are:
+
+```powershell
+.venv\Scripts\python -m tools.ic705mod reseal work\firmware\9700J150.plain.dat work\firmware\9700J150.resealed.dat
+```
+
+(`reseal` also checks that the file reads as a plain DAT first. A `mod.plain.dat` from a build does not
+need it: the build writes the MD5 fields over the regions as they are.)
+
 ## 3. Build
 
 ### IC-705
@@ -239,6 +251,18 @@ the radio from the file's layout.
 
 **Before writing, read "Notice: laws and procedures" at the top.** Writing is at your own risk.
 
+**Always try it in the public emulator ([ic705-emulator](https://github.com/JJ1BBY/ic705-emulator)) first (section 7).**
+Use the same build that goes into the radio, and try again after every new build:
+
+- it gets to the main screen;
+- the apps you want to use open from the list and run.
+
+If either of them fails, do not write it to a radio.
+
+What runs in the emulator may still fail on a radio. The public emulator does not do the radio's own firmware update, so
+the finishing of the DAT (section 4), the update itself, a power cut while writing, and real reception and transmission
+cannot be checked there. Whether you then put it in a radio is your own decision, **at your own risk**.
+
 **On the IC-9700, neither writing nor going back to the original has been tried on a real radio** (in the
 emulator, a modified firmware was written from the original 1.50 and the original was brought back). The
 ways back need a modified side that runs. If the modified side does not get to the main screen, you may not
@@ -276,6 +300,51 @@ side that holds the original firmware, and the original side is gone. The guard 
 the modified side is switched off for now. On the modified side, go back to the original side first
 (section 6).
 
+## 5b. Update from the CFW itself (experimental)
+
+**FW UPDATE**, at the end of the module list (hold QUICK), writes a DAT from the card to the side that is not running.
+**It has not been tried on a real radio.**
+
+Build options:
+
+- IC-9700, IC-7300: `--fw-update --keep-loader --loader-setup` (all three are needed)
+- IC-705: `--fw-update --keep-loader` (`--loader-setup` is not available)
+
+On the IC-9700 and the IC-7300 the side switch is written into the loader **by itself**, about 3 s after the mod
+starts. The loader has no spare copy. What it does for you, and that it stays in the radio: section 6b.
+
+**On the card**: a plain DAT you prepared, in the radio's folder (`IC-9700\` and so on). Any name will do, and there can
+be several. One made from an original file has to be resealed first (section 2). A `mod.plain.dat` from a build
+(IC-7300: `mod.dat`) can be used as it is.
+
+**Use it** (the screens are in Japanese):
+
+1. Choose FW UPDATE. A yellow notice comes up; read it and press はい (yes).
+2. Choose whether to save the radio's settings to the card. They go to `Setting` in the radio's folder.
+3. Choose a DAT from the list. One for another radio, one not for Japan and a broken one are grey and cannot be chosen.
+4. After the check you see its version, the side it will be written to and the side that stays.
+5. **Hold はい for one second** to start writing. Let go before that and nothing starts.
+6. The radio restarts by itself on the side just written. Until then do not switch off or take the card out.
+
+Before the write starts you can leave at any time with いいえ (no), EXIT or the back button.
+
+**The loader: 残す (keep) / 書換える (rewrite)** (IC-9700, IC-7300), on the screen of step 4. "Keep" is chosen at first.
+
+- Keep: the loader is not touched. The side switch (6b) still works afterwards.
+- Rewrite: the loader becomes the DAT's. With an original DAT that is the original loader, and the side switch is gone.
+  **If the power fails while it is written, the radio does not start any more and may need a repair.**
+
+**Checked before anything is written**: the start of the loader (`0x130` bytes) is this radio's, and the MD5s are right.
+On the IC-9700 the DV DSP part has to unpack to its end; on the IC-705 the font data both sides share has to be the
+radio's. If one of these is wrong, the DAT is refused and nothing is written.
+
+- **「このDATの形式は使えません。」** ("this DAT's form cannot be used"): the DAT is not a plain one, or it is the
+  IC-9700's 1.60. Neither can be written.
+- A copy of the side that is running, and of the loader, is saved to the card first, as `FWBACKUP.BIN`.
+- It writes the main side, and on the IC-9700 the DV DSP part. The IC-705's part_a and part_b are not written.
+- After an app was used: the IC-9700 reads the updater back from `MODS\FWUPDATE.BIN` on the card (always put in the
+  `MODS\` of the same build as the DAT). On the IC-7300 and the IC-705, switch the radio off and on first.
+
 ## 6. Go back to the original (long press of POWER)
 
 While the modified side runs:
@@ -292,9 +361,94 @@ While the modified side runs:
   modified side also brings the original back (checked in the emulator). The long press leaves its result in
   `IC-9700\SIDESW.TXT` on the card.
 - To return to the modified side, update with the modified DAT again from the original side (section 5).
-  The boot loader (the program that picks a side at start-up) is the original one, and the original side
-  has no long press, so there is no way to switch from the original side to the modified side: you need
-  to update with the modified DAT again.
+  In a usual build the boot loader (the program that picks a side at start-up) is the original one, and the
+  original side has no long press, so there is no way to switch from the original side to the modified side.
+  An IC-9700 or IC-7300 whose loader has the side switch (`--loader-setup`) can: see 6b.
+
+## 6b. Switch sides in the loader, and the update guard (`--loader-setup`, IC-9700 and IC-7300 only)
+
+Experimental, checked in the emulator only, not on a real radio. Not available on the IC-705. The code gets
+into the loader when a build with `--loader-setup` starts (by itself with `--fw-update`, else by the
+**LOADER SETUP** row; section 5b). **It stays there**: a firmware update from an original side, or from a side
+built with `--keep-loader`, leaves the loader as it is, so writing an original DAT does not take it out again.
+How to get the original loader back is in 6c.
+
+**Switch sides** (from either side, also from the original one):
+
+1. Switch the radio off and disconnect its DC power.
+2. Hold POWER, connect the DC power, and keep holding for about 6 seconds. On the IC-9700 the standby lamp
+   blinks when it is time to let go; the IC-7300 has no sign, so count.
+3. Let go (before 20 seconds), then switch on as usual: the radio starts on the other side.
+
+Let go before 3 seconds, or not within 20, and the side stays as it was. Nothing is switched when the other
+side holds no program.
+
+**The update guard.** An original firmware newer than the last one known to take a modified DAT (IC-9700: newer
+than 1.50, such as 1.60; IC-7300: newer than 1.43) could overwrite the modified side, and then not take a
+modified DAT again. When the radio runs such a firmware, the loader stops its firmware update, the online one
+too: nothing is written, and the radio shows a notice. **This is not a fault of the radio.** In Japanese the
+notice is this project's own and begins with 「書込み中止」; in English the radio's own notice about the file stays.
+Updates from the original 1.50 (IC-7300: 1.43) or older, and from the modified side, are not stopped.
+
+- To update all the same: disconnect the DC power, hold POWER, connect it, and keep holding for more than 20
+  seconds. The side does not change, and the update is allowed for that one start. It overwrites
+  the other side, and the IC-9700's 1.60 does not take a modified DAT after that either.
+- The guard finds the update by the form of its program. In a future version with another form it finds
+  nothing and stops nothing.
+
+## 6c. Take everything back to the original, the loader too (IC-9700 and IC-7300)
+
+For a radio whose loader has the side switch of 6b: both sides and the loader become the original ones again. The
+radio's own firmware update writes the original loader back only when it runs from a modified side built **without**
+`--keep-loader` (called "the way-back build" here), so this takes three firmware updates.
+
+**With FW UPDATE (5b) in the mod, two are enough**: open FW UPDATE on the modified side, choose a plain DAT of the
+original 1.50 (IC-7300: 1.43), set the loader to 書換える (rewrite) and write. When the radio has started on the original
+side, write the original DAT of the same version once more with the radio's own firmware update. A power failure while the
+loader is rewritten is as dangerous as the caution below says. The first of the two was checked in the emulator; the two
+in a row were not.
+
+In the emulator of the original workspace the whole way was gone through on the IC-9700 (1.50) and the IC-7300 (1.43),
+and both sides and the loader ended up the same as the original. **It has not been tried on a real radio.** The public
+emulator does not do firmware updates, so you cannot practise the three updates there.
+
+**Caution: the second update erases the loader and writes it again, and the loader has no spare copy. If the power
+fails there, the radio does not start any more and may need a repair.** Use a steady power supply, and do not switch
+off or take the card out until the radio has restarted by itself.
+
+Before you start:
+
+1. Save the radio's settings to the card.
+2. Make the way-back build: the command of section 3, **without** `--keep-loader`, `--loader-setup` and
+   `--fw-update`. One app is enough:
+
+```powershell
+.venv\Scripts\python -m tools.ic705mod build --dat work\firmware\9700J150.plain.dat --mod mods\ft8 --split --sd --out work\out\9700back
+```
+
+3. **Always run it in the emulator first** (the start of section 5, and section 7): the way-back build has to get to the
+   main screen, and its version has to show "CFW". With a build that does not start you cannot go on to update 2.
+4. Finish the DAT as in section 4 (IC-7300: `mod.dat` as it is).
+5. Copy the finished DAT and the original 1.50 update file (IC-7300: 1.43) to the radio's folder on the card. The
+   original file is the one as you got it, not the plain one.
+
+The steps (each is the firmware update of the radio's manual; on the IC-7300 read 1.43 for 1.50):
+
+| Update | Side that runs | DAT to choose | Loader | Afterwards |
+| --- | --- | --- | --- | --- |
+| 1 | original 1.50 | the way-back build | unchanged | the way-back build starts |
+| **2** | the way-back build | original 1.50 | **the original again** | the original 1.50 starts |
+| 3 | original 1.50 | original 1.50 | stays the original | both sides are the original 1.50 |
+
+- Before you start, look at the version information: the original 1.50 has to be running. From the modified side, go to
+  the original side with the switch of 6b.
+- **Before the second update**, check that the version shows "CFW".
+- "Always from the original side" (section 5) does not apply to the second update, nor to the 1.60 case below.
+- If the other side holds 1.60 (IC-9700): first write the original 1.50 with the firmware update from the modified side
+  (1.60 is gone then). When the original 1.50 has started, begin with update 1. This too was gone through in that
+  emulator. But once 1.60 has run, it has changed the radio's settings to a new form; how they behave after going back
+  to 1.50 has not been checked.
+- **With 1.60 on both sides there is no way back.** 1.60 takes neither the 1.50 nor a modified DAT.
 
 ## 7. Run in the emulator
 
@@ -470,6 +624,10 @@ The IC-9700 and the present content (2026-12-26):
   the list and starting an app; the IC-705's `verify`: all 116 checks passed):
   [docs/checks/clean-run.md](docs/checks/clean-run.md), section 6 (in Japanese).
 
+FW UPDATE (5b) and the loader (6b) (2026-12-28):
+- What is built here was run and checked in the original workspace's emulator (the three radios):
+  [docs/checks/sync.md](docs/checks/sync.md) (in Japanese).
+
 Checked on a radio (the author's radios, up to 2026-12-22):
 - Going back to the original side with a long press of POWER (IC-705 and IC-7300).
 - The IC-7300 starts with the modified DAT, its resident part runs, and MAHJONG can be chosen from the
@@ -478,5 +636,6 @@ Checked on a radio (the author's radios, up to 2026-12-22):
 Not checked:
 - Anything on a real IC-9700.
 - The content taken in on 2026-12-25 and 26 on a real IC-705 or IC-7300.
+- FW UPDATE, the side switch and the update guard on any real radio.
 - `pip install` (the run from an empty folder used an environment with the same package versions).
 - Other operating systems than Windows.

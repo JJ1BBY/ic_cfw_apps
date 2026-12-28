@@ -409,6 +409,10 @@ mode_read = 0
 # 0x8009: write, append (tried in the emulator)
 mode_append = 0x8009
 wait_code = 0x46
+dir_open = 0x201f2524
+dir_read = 0x201f2654
+dir_close = 0x201f257c
+dir_make = 0x201f26ac
 
 [hooks."key.filter"]
 site = "keyscan"
@@ -574,6 +578,67 @@ AF       = { code = 0x12, verified = true }
 # switching the radio on, until the switch is done.
 # The launcher: QUICK held. key.filter sees
 # the QUICK code (0x08) only once, at the press [V], so the hold is read from
+# The update's compare of a 64 KB block with the flash ("write only what differs"; r0 = the block from the DAT,
+# r1 = the flash, r2 = 0x10000): for a build with --keep-loader only (core/src/loader_keep.c).
+# jump: the first stage's last instruction, where side_loader.c gets in.
+[sites.update_compare]
+at = 0x20069C74
+original = 0x202C9069              # Thumb
+context = "task"
+
+[loader_keep]
+site = "update_compare"
+jump = 0x144
+
+# The display task's wait for work, for --fw-update write mode (fw_update.c holds the task here).
+[sites.display_loop]
+at = 0x2013D5C8
+original = 0x2013CD70
+context = "task"
+
+# The in-CFW firmware updater (core/src/fw_update.c, --fw-update). Writes an SD DAT to the A/B
+# side that is not running, with our own code (no stock signature). side_a/side_b: a side's
+# program offset (A 0x010000, B 0x600000). side_cap: a side's room (B 0x600000..0xBEFFFF, before
+# the mark at 0xBF0000). fonts = 0x600000: the IC-705's fonts are SHARED (0xC00000), so the side
+# is only main[0x10000:0x600000]; the shared region is not written. erase = the 64 KiB sector
+# erase: it takes (start, end) and erases 64 KiB sectors start..end inclusive. fw_update.c calls
+# it (at, at) for one sector, and only when a side block is not already 0xFF.
+[fw_update]
+side_a = 0x10000
+side_b = 0x600000
+side_cap = 0x5F0000
+fonts = 0x600000
+fonts_flash = 0xC00000
+enter = 0x20069390
+erase = 0x20069304
+program = 0x200691A0
+leave = 0x20068FE8
+display_site = "display_loop"
+display_kick = 0x2013CD80
+restart = 0x200780F4
+in_module_area = true      # room for the apps: its code is where the first app is read in
+# the firmware's own save of the settings to the card, done by its SD task: take and give back the task, ask for the free
+# space (the save needs it), ask for the save (path, a header that begins with the name, 1), poll (0 done, -1 failed)
+save_take = 0x20064334
+save_give = 0x20064354
+save_space = 0x2006646c
+save_start = 0x20065c9c
+save_poll = 0x20066540
+save_ext = "icf"
+save_gather = 0x2002d9ec
+save_bytes = 0x3c9c0      # reads 64 bytes of the EEPROM at an offset, gives the next offset
+
+# How fw_update.c reads the SD DAT (a plain DAT the user prepared). hdr = file offset of main
+# (the header size, 0x64); main_len = header offset of main's length (0x38).
+[dat_update]
+hdr = 0x64
+main_len = 0x38
+magic = 0x55770044
+other_magics = [0x55667733, 0x33119933]
+prog_head = 8
+region = "J"          # header: "4.52-J001..."
+region_at = 9
+
 # the key matrix rows the sub-CPU sends (as [side_switch] does): row, bit.
 # The launcher's button on FUNCTION page 2 (bottom right, empty in every
 # mode): shown while the FUNCTION screen is open (screen byte 6; MENU 5,

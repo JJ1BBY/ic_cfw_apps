@@ -138,6 +138,14 @@ def _icm_checks(out: Path, report: dict, ctx: dict | None = None) -> list[Check]
     checks.append(Check("LIST.TXT がカードの ICM を全部、1 回ずつ挙げる", sorted(listed) == files
                         and len(set(listed)) == len(listed), f"LIST.TXT {listed}、ファイル {files}"))
     checks.append(Check("ACTIVE.TXT は組み立てが書かない（ユーザーが書く）", not (sdir / "ACTIVE.TXT").exists()))
+    # the updater's code on the card ([fw_update] from_card): the bytes in this very program, whose SHA-256 the loader has
+    upd = sdir / "FWUPDATE.BIN"
+    if "updater_file" in sp or upd.exists():
+        data = upd.read_bytes() if upd.exists() else b""
+        prog = (ctx or {}).get("mod_program") or b""
+        checks.append(Check("FWUPDATE.BIN がこの DAT の更新アプリと同じ", len(data) == sp.get("updater_bytes")
+                            and hashlib.sha256(data).hexdigest() == sp.get("updater_file")
+                            and (not prog or data in prog and hashlib.sha256(data).digest() in prog), f"{len(data)} バイト"))
     import re
     bad83 = [n for n in files + ["LIST.TXT"] if not re.fullmatch(r"[A-Z0-9_]{1,8}\.[A-Z0-9]{1,3}", n)]
     checks.append(Check("ファイル名が 8.3", not bad83, ", ".join(bad83)))
